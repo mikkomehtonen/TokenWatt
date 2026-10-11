@@ -1,0 +1,1272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TokenWatt — GPU Energy Monitor</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg-0: #0b0e14;
+    --bg-1: #0d1119;
+    --panel: #121722;
+    --panel-2: #161c2a;
+    --line: #1f2838;
+    --line-soft: #1a2231;
+    --text-0: #e9edf4;
+    --text-1: #98a2b3;
+    --text-2: #5c6675;
+    --amber: #e8b05c;
+    --teal: #4cc9b8;
+    --violet: #8b93f6;
+    --green: #63c584;
+    --sky: #5aa2d6;
+    --mono: "SF Mono", "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", sans-serif;
+    --radius: 14px;
+    --radius-sm: 9px;
+  }
+
+  html, body { height: 100%; }
+
+  body {
+    font-family: var(--sans);
+    color: var(--text-0);
+    background-color: var(--bg-0);
+    background-image:
+      radial-gradient(1100px 560px at 88% -12%, rgba(139,147,246,0.055), transparent 60%),
+      radial-gradient(900px 520px at -8% 112%, rgba(76,201,184,0.045), transparent 60%),
+      linear-gradient(180deg, var(--bg-1), var(--bg-0) 42%);
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* ---------- Top bar ---------- */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    background: rgba(11,14,20,0.72);
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .topbar-inner {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 13px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .brand-mark {
+    width: 30px; height: 30px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #f0c074, #d98f3e);
+    display: grid; place-items: center;
+    box-shadow: 0 2px 10px rgba(232,176,92,0.25);
+  }
+  .brand h1 { font-size: 15px; font-weight: 650; letter-spacing: 0.2px; }
+  .topbar-right { display: flex; align-items: center; gap: 14px; }
+  .status {
+    display: flex; align-items: center; gap: 7px;
+    font-size: 12px; color: var(--text-1);
+    padding: 5px 11px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+  }
+  .status-dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--green);
+    animation: pulse 2s infinite;
+  }
+  @keyframes pulse {
+    0%   { box-shadow: 0 0 0 0 rgba(99,197,132,0.45); }
+    70%  { box-shadow: 0 0 0 7px rgba(99,197,132,0); }
+    100% { box-shadow: 0 0 0 0 rgba(99,197,132,0); }
+  }
+  .hw-sub { font-size: 11.5px; color: var(--text-2); font-family: var(--mono); }
+
+  /* ---------- Layout ---------- */
+  main {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 20px 24px 8px;
+    display: grid;
+    gap: 16px;
+  }
+
+  .panel {
+    background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 16px 18px;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+  }
+  .panel-head h2 { font-size: 13px; font-weight: 650; letter-spacing: 0.02em; }
+  .panel-note { font-size: 11.5px; color: var(--text-2); font-family: var(--mono); }
+
+  /* ---------- Metrics ---------- */
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 12px;
+  }
+  .metric {
+    position: relative;
+    background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 14px 16px 13px;
+    overflow: hidden;
+    transition: border-color .15s;
+  }
+  .metric::before {
+    content: "";
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity: 0.75;
+  }
+  .metric:hover { border-color: #2a3548; }
+  .metric-label {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--text-2); font-weight: 600;
+  }
+  .metric-value-row { display: flex; align-items: baseline; gap: 5px; margin-top: 9px; }
+  .metric-value {
+    font-family: var(--mono);
+    font-size: 26px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .metric-unit { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
+  .metric-sub { display: block; margin-top: 6px; font-size: 11px; color: var(--text-2); }
+
+  /* ---------- Range control ---------- */
+  .range-group {
+    display: flex; gap: 3px;
+    background: rgba(0,0,0,0.28);
+    border: 1px solid var(--line-soft);
+    border-radius: 9px;
+    padding: 3px;
+  }
+  .range-btn {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-1);
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    padding: 4px 11px;
+    cursor: pointer;
+    transition: color .15s, background .15s;
+  }
+  .range-btn:hover { color: var(--text-0); }
+  .range-btn.is-active {
+    background: var(--panel-2);
+    color: var(--text-0);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+
+  /* ---------- Charts ---------- */
+  .chart-body { position: relative; }
+  .chart-body canvas { display: block; width: 100%; height: 100%; }
+  .chart-body-lg { height: 284px; }
+  .chart-body-sm { height: 152px; }
+
+  .chart-legend {
+    display: flex; gap: 15px; margin-top: 13px; flex-wrap: wrap; align-items: center;
+  }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-1); }
+  .legend-item i { width: 12px; height: 3px; border-radius: 2px; display: inline-block; }
+  .legend-phase { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2); }
+  .legend-phase i { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+  .ph-prompt { background: rgba(139,147,246,0.4); }
+  .ph-generate { background: rgba(76,201,184,0.4); }
+
+  .chart-tooltip {
+    position: absolute;
+    z-index: 5;
+    pointer-events: none;
+    background: rgba(13,17,25,0.94);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 11px;
+    font-family: var(--mono);
+    min-width: 168px;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+  }
+  .chart-tooltip[hidden] { display: none; }
+  .tip-time { color: var(--text-2); font-size: 10.5px; margin-bottom: 5px; }
+  .tip-row { display: flex; align-items: center; gap: 7px; color: var(--text-1); line-height: 1.75; }
+  .tip-row b { margin-left: auto; color: var(--text-0); font-weight: 500; }
+  .tip-dot { width: 7px; height: 7px; border-radius: 2px; flex: none; }
+  .tip-dim { color: var(--text-2); margin-top: 2px; }
+
+  /* ---------- GPU cards ---------- */
+  .gpu-section {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+  }
+  .gpu-card {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 15px 16px 14px;
+    transition: border-color .15s;
+  }
+  .gpu-card::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 2px;
+    background: var(--accent);
+    opacity: 0.55;
+  }
+  .gpu-card:hover { border-color: #2a3548; }
+  .gpu-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .gpu-name { font-size: 13px; font-weight: 650; }
+  .gpu-dot { width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 8px 0 currentColor; }
+  .gpu-power { display: flex; align-items: baseline; gap: 5px; margin-top: 13px; }
+  .gpu-power-value {
+    font-family: var(--mono);
+    font-size: 30px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .gpu-power-unit { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
+  .gpu-bar {
+    margin-top: 11px;
+    height: 4px;
+    border-radius: 3px;
+    background: rgba(255,255,255,0.06);
+    overflow: hidden;
+  }
+  .gpu-bar-fill {
+    height: 100%;
+    width: 2%;
+    border-radius: 3px;
+    background: var(--accent);
+    transition: width .6s ease;
+  }
+  .gpu-stats { margin-top: 13px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .gpu-stat { display: grid; gap: 3px; }
+  .gpu-stat-label {
+    font-size: 10px; text-transform: uppercase; letter-spacing: 0.07em;
+    color: var(--text-2); font-weight: 600;
+  }
+  .gpu-stat-value { font-family: var(--mono); font-size: 12px; color: var(--text-1); font-variant-numeric: tabular-nums; }
+  .sparkline { display: block; width: 100%; height: 34px; margin-top: 12px; }
+
+  /* ---------- Bottom grid ---------- */
+  .bottom-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    align-items: start;
+  }
+
+  .kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+  .kv {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 3px 10px;
+    padding: 9px 12px;
+    background: rgba(0,0,0,0.18);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--radius-sm);
+  }
+  .kv-wide { grid-column: 1 / -1; }
+  .kv span { font-size: 11px; color: var(--text-2); align-self: center; }
+  .kv b {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text-0);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  .compare { margin-top: 16px; display: grid; gap: 11px; }
+  .compare-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-1); }
+  .compare-row b { font-family: var(--mono); font-weight: 500; color: var(--text-0); }
+  .compare-bar {
+    height: 8px;
+    border-radius: 5px;
+    background: rgba(255,255,255,0.06);
+    overflow: hidden;
+  }
+  .compare-bar-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--teal), var(--sky));
+    border-radius: 5px;
+    transition: width .6s ease;
+  }
+  .compare-note {
+    font-size: 11px; color: var(--text-2); font-family: var(--mono);
+    display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+
+  /* ---------- Pricing ---------- */
+  .price-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .field {
+    display: grid;
+    gap: 5px;
+    padding: 9px 11px;
+    background: rgba(0,0,0,0.18);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--radius-sm);
+  }
+  .field > span { font-size: 10.5px; color: var(--text-2); }
+  .field-row { display: flex; align-items: baseline; gap: 6px; }
+  .field input {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--text-0);
+    background: transparent;
+    border: 0;
+    outline: none;
+  }
+  .field input::-webkit-outer-spin-button,
+  .field input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .field em { font-style: normal; font-size: 10.5px; color: var(--text-2); white-space: nowrap; }
+
+  .mode-group { display: flex; gap: 8px; margin-top: 12px; }
+  .mode-group label {
+    flex: 1;
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+    font-size: 12px; color: var(--text-1);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    cursor: pointer;
+    transition: border-color .15s, background .15s, color .15s;
+  }
+  .mode-group label:hover { color: var(--text-0); }
+  .mode-group label.is-active {
+    border-color: var(--amber);
+    color: var(--text-0);
+    background: rgba(232,176,92,0.07);
+  }
+  .mode-group input { accent-color: var(--amber); }
+
+  .price-summary { margin-top: 14px; display: grid; gap: 8px; }
+  .price-row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--text-1); }
+  .price-row b { font-family: var(--mono); font-weight: 500; color: var(--text-0); font-size: 13px; }
+
+  .reset-btn {
+    margin-top: 16px;
+    width: 100%;
+    font-family: var(--sans);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-1);
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    padding: 9px;
+    cursor: pointer;
+    transition: color .15s, border-color .15s, background .15s;
+  }
+  .reset-btn:hover { color: var(--text-0); border-color: var(--text-2); background: rgba(255,255,255,0.03); }
+
+  /* ---------- Footer ---------- */
+  footer {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 8px 24px 30px;
+    font-size: 11px;
+    color: var(--text-2);
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  footer span:last-child { font-family: var(--mono); }
+
+  /* ---------- Responsive ---------- */
+  @media (max-width: 1240px) {
+    .metrics { grid-template-columns: repeat(3, 1fr); }
+  }
+  @media (max-width: 1024px) {
+    .bottom-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 860px) {
+    .gpu-section { grid-template-columns: 1fr; }
+    .chart-body-lg { height: 220px; }
+    .hw-sub { display: none; }
+  }
+  @media (max-width: 560px) {
+    .metrics { grid-template-columns: repeat(2, 1fr); }
+    .metric-value { font-size: 22px; }
+    .price-grid { grid-template-columns: 1fr; }
+    .kv-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z" fill="#14100a"/>
+          </svg>
+        </div>
+        <h1>TokenWatt</h1>
+      </div>
+      <div class="topbar-right">
+        <span class="hw-sub">i7-13700KF · 96 GB DDR5 · HX1500i</span>
+        <div class="status"><span class="status-dot"></span>Live</div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Live metrics -->
+    <section class="metrics" aria-label="Live metrics">
+      <article class="metric" style="--accent:#e8b05c">
+        <span class="metric-label">System Power</span>
+        <div class="metric-value-row">
+          <span class="metric-value" id="metric-system-power">—</span>
+          <span class="metric-unit">W</span>
+        </div>
+        <span class="metric-sub">Total system draw</span>
+      </article>
+      <article class="metric" style="--accent:#5aa2d6">
+        <span class="metric-label">Generation Speed</span>
+        <div class="metric-value-row">
+          <span class="metric-value" id="metric-tok-s">—</span>
+          <span class="metric-unit">tok/s</span>
+        </div>
+        <span class="metric-sub">Tokens generated</span>
+      </article>
+      <article class="metric" style="--accent:#63c584">
+        <span class="metric-label">Energy Efficiency</span>
+        <div class="metric-value-row">
+          <span class="metric-value" id="metric-j-per-token">—</span>
+          <span class="metric-unit">J/tok</span>
+        </div>
+        <span class="metric-sub">Per generated token</span>
+      </article>
+      <article class="metric" style="--accent:#4cc9b8">
+        <span class="metric-label">Session Energy</span>
+        <div class="metric-value-row">
+          <span class="metric-value" id="metric-session-energy">—</span>
+          <span class="metric-unit">Wh</span>
+        </div>
+        <span class="metric-sub">Integrated this session</span>
+      </article>
+      <article class="metric" style="--accent:#8b93f6">
+        <span class="metric-label">Session Cost</span>
+        <div class="metric-value-row">
+          <span class="metric-value" id="metric-session-cost">—</span>
+          <span class="metric-unit">€</span>
+        </div>
+        <span class="metric-sub">At combined rate</span>
+      </article>
+      <article class="metric" style="--accent:#e8b05c">
+        <span class="metric-label">Cost / Million Tokens</span>
+        <div class="metric-value-row">
+          <span class="metric-value" id="metric-cost-per-million">—</span>
+          <span class="metric-unit">€/M</span>
+        </div>
+        <span class="metric-sub">Electricity only</span>
+      </article>
+    </section>
+
+    <!-- Power chart -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2>System &amp; GPU Power</h2>
+        <div class="range-group" id="range-group" role="group" aria-label="Time range">
+          <button class="range-btn" data-range="60">1m</button>
+          <button class="range-btn" data-range="300">5m</button>
+          <button class="range-btn is-active" data-range="900">15m</button>
+          <button class="range-btn" data-range="3600">1h</button>
+          <button class="range-btn" data-range="session">Session</button>
+        </div>
+      </div>
+      <div class="chart-body chart-body-lg">
+        <canvas id="powerChart"></canvas>
+        <div class="chart-tooltip" id="chart-tooltip" hidden></div>
+      </div>
+      <div class="chart-legend">
+        <span class="legend-item"><i style="background:#e8b05c"></i>System</span>
+        <span class="legend-item"><i style="background:#4cc9b8"></i>RTX 4090</span>
+        <span class="legend-item"><i style="background:#8b93f6"></i>RTX 5070 Ti</span>
+        <span class="legend-item"><i style="background:#63c584"></i>RTX 5060 Ti</span>
+        <span class="legend-phase"><i class="ph-prompt"></i>Prompt</span>
+        <span class="legend-phase"><i class="ph-generate"></i>Generate</span>
+      </div>
+    </section>
+
+    <!-- Throughput chart -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Token Generation Throughput</h2>
+        <span class="panel-note">tokens / s</span>
+      </div>
+      <div class="chart-body chart-body-sm">
+        <canvas id="throughputChart"></canvas>
+      </div>
+    </section>
+
+    <!-- GPU cards -->
+    <section class="gpu-section" aria-label="GPU monitoring">
+      <article class="gpu-card" data-gpu="0" style="--accent:#4cc9b8">
+        <div class="gpu-head">
+          <span class="gpu-name">RTX 4090</span>
+          <span class="gpu-dot" style="background:#4cc9b8;color:#4cc9b8"></span>
+        </div>
+        <div class="gpu-power">
+          <span class="gpu-power-value" data-gpu="0">—</span>
+          <span class="gpu-power-unit">W</span>
+        </div>
+        <div class="gpu-bar"><div class="gpu-bar-fill" data-gpu="0"></div></div>
+        <div class="gpu-stats">
+          <div class="gpu-stat"><span class="gpu-stat-label">Util</span><span class="gpu-stat-value" data-gpu="util-0">—</span></div>
+          <div class="gpu-stat"><span class="gpu-stat-label">VRAM</span><span class="gpu-stat-value" data-gpu="vram-0">—</span></div>
+          <div class="gpu-stat"><span class="gpu-stat-label">Temp</span><span class="gpu-stat-value" data-gpu="temp-0">—</span></div>
+        </div>
+        <canvas class="sparkline" data-gpu="0"></canvas>
+      </article>
+
+      <article class="gpu-card" data-gpu="1" style="--accent:#8b93f6">
+        <div class="gpu-head">
+          <span class="gpu-name">RTX 5070 Ti</span>
+          <span class="gpu-dot" style="background:#8b93f6;color:#8b93f6"></span>
+        </div>
+        <div class="gpu-power">
+          <span class="gpu-power-value" data-gpu="1">—</span>
+          <span class="gpu-power-unit">W</span>
+        </div>
+        <div class="gpu-bar"><div class="gpu-bar-fill" data-gpu="1"></div></div>
+        <div class="gpu-stats">
+          <div class="gpu-stat"><span class="gpu-stat-label">Util</span><span class="gpu-stat-value" data-gpu="util-1">—</span></div>
+          <div class="gpu-stat"><span class="gpu-stat-label">VRAM</span><span class="gpu-stat-value" data-gpu="vram-1">—</span></div>
+          <div class="gpu-stat"><span class="gpu-stat-label">Temp</span><span class="gpu-stat-value" data-gpu="temp-1">—</span></div>
+        </div>
+        <canvas class="sparkline" data-gpu="1"></canvas>
+      </article>
+
+      <article class="gpu-card" data-gpu="2" style="--accent:#63c584">
+        <div class="gpu-head">
+          <span class="gpu-name">RTX 5060 Ti</span>
+          <span class="gpu-dot" style="background:#63c584;color:#63c584"></span>
+        </div>
+        <div class="gpu-power">
+          <span class="gpu-power-value" data-gpu="2">—</span>
+          <span class="gpu-power-unit">W</span>
+        </div>
+        <div class="gpu-bar"><div class="gpu-bar-fill" data-gpu="2"></div></div>
+        <div class="gpu-stats">
+          <div class="gpu-stat"><span class="gpu-stat-label">Util</span><span class="gpu-stat-value" data-gpu="util-2">—</span></div>
+          <div class="gpu-stat"><span class="gpu-stat-label">VRAM</span><span class="gpu-stat-value" data-gpu="vram-2">—</span></div>
+          <div class="gpu-stat"><span class="gpu-stat-label">Temp</span><span class="gpu-stat-value" data-gpu="temp-2">—</span></div>
+        </div>
+        <canvas class="sparkline" data-gpu="2"></canvas>
+      </article>
+    </section>
+
+    <!-- Session + Pricing -->
+    <div class="bottom-grid">
+      <section class="panel" aria-label="Session analytics">
+        <div class="panel-head">
+          <h2>Session Analytics</h2>
+          <span class="panel-note">live</span>
+        </div>
+        <div class="kv-grid">
+          <div class="kv kv-wide"><span>Model</span><b id="session-model">Qwen3.8-Flash-Next IQ3_S</b></div>
+          <div class="kv"><span>Engine</span><b id="session-engine">Strata</b></div>
+          <div class="kv"><span>Duration</span><b id="session-duration">—</b></div>
+          <div class="kv"><span>Prompt tokens</span><b id="session-prompt-tokens">—</b></div>
+          <div class="kv"><span>Generated tokens</span><b id="session-generated-tokens">—</b></div>
+          <div class="kv"><span>Avg gen speed</span><b id="session-avg-speed">—</b></div>
+          <div class="kv"><span>Total energy</span><b id="session-total-energy">—</b></div>
+          <div class="kv"><span>Energy / token</span><b id="session-j-per-token">—</b></div>
+          <div class="kv kv-wide"><span>Total electricity cost</span><b id="session-total-cost">—</b></div>
+        </div>
+        <div class="compare">
+          <div class="compare-row"><span>Idle system power</span><b id="idle-power">—</b></div>
+          <div class="compare-row"><span>Active inference power</span><b id="active-power">—</b></div>
+          <div class="compare-bar"><div class="compare-bar-fill" id="compare-inference-fill"></div></div>
+          <div class="compare-note">
+            <span>Total system · <b id="energy-system" style="color:var(--text-1)">—</b></span>
+            <span>Inference · <b id="energy-inference" style="color:var(--teal)">—</b></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" aria-label="Electricity pricing">
+        <div class="panel-head">
+          <h2>Electricity Pricing</h2>
+          <span class="panel-note">€/kWh</span>
+        </div>
+        <div class="price-grid">
+          <label class="field">
+            <span>Electricity</span>
+            <div class="field-row"><input id="price-electricity" type="number" step="0.01" min="0" value="0.12"><em>€/kWh</em></div>
+          </label>
+          <label class="field">
+            <span>Transfer fee</span>
+            <div class="field-row"><input id="price-transfer" type="number" step="0.01" min="0" value="0.02"><em>€/kWh</em></div>
+          </label>
+          <label class="field">
+            <span>Electricity tax</span>
+            <div class="field-row"><input id="price-tax" type="number" step="0.01" min="0" value="0.01"><em>€/kWh</em></div>
+          </label>
+        </div>
+        <div class="mode-group">
+          <label class="is-active"><input type="radio" name="pricing" id="pricing-fixed" checked>Fixed pricing</label>
+          <label><input type="radio" name="pricing" id="pricing-spot">Hourly spot</label>
+        </div>
+        <div class="price-summary">
+          <div class="price-row"><span>Combined rate</span><b id="price-combined">—</b></div>
+          <div class="price-row"><span>Spot reference (now)</span><b id="price-spot-note">—</b></div>
+          <div class="price-row"><span>Estimated session cost</span><b id="price-estimated-cost">—</b></div>
+        </div>
+        <button id="btn-reset" class="reset-btn" type="button">Reset session</button>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <span>TokenWatt · simulated telemetry — swap in real PSU + nvidia-smi feeds to go live</span>
+    <span id="footer-clock">—</span>
+  </footer>
+
+<script id="app-js">
+(function () {
+  'use strict';
+
+  /* ==================================================================
+   * Telemetry simulator
+   * ------------------------------------------------------------------
+   * Everything the dashboard consumes flows through `sim.step()`.
+   * To wire real hardware later, replace the body of step() (e.g. a
+   * WebSocket feed or nvidia-smi + PSU polling) and keep the returned
+   * sample shape identical:
+   *   { t, sysW, gpu:[w0,w1,w2], tokS, promptTokS, genTokS, phase, activity }
+   * ================================================================== */
+
+  var CONFIG = {
+    sampleDt: 1,          // seconds between samples
+    maxSamples: 7200,     // keep up to ~2h of history
+    preseedSeconds: 900,  // 15 min of history on first load
+    system: {
+      overheadIdle: 53,   // W — CPU / RAM / fans / NVMe at GPU idle
+      overheadActive: 12  // W — extra platform overhead under load
+    },
+    gpus: [
+      { name: 'RTX 4090',    idleW: 15, activeW: 250, vramGB: 24, vramUsedGB: 18.4, tempIdle: 32, tempActive: 67, utilIdle: 3, utilActive: 97, color: '#4cc9b8' },
+      { name: 'RTX 5070 Ti', idleW: 12, activeW: 130, vramGB: 16, vramUsedGB: 11.2, tempIdle: 30, tempActive: 61, utilIdle: 2, utilActive: 92, color: '#8b93f6' },
+      { name: 'RTX 5060 Ti', idleW: 10, activeW: 105, vramGB: 16, vramUsedGB: 9.6,  tempIdle: 29, tempActive: 58, utilIdle: 2, utilActive: 88, color: '#63c584' }
+    ],
+    phases: {
+      idle:     { min: 6,  max: 18, activity: 0.0,  promptTokS: [0, 0],     genTokS: [0, 0] },
+      prompt:   { min: 5,  max: 12, activity: 1.0,  promptTokS: [250, 450], genTokS: [0, 0] },
+      generate: { min: 40, max: 90, activity: 0.95, promptTokS: [0, 0],     genTokS: [120, 140] }
+    },
+    dip: { chance: 0.03, min: 2.5, max: 5, activity: 0.2 } // brief stalls to ~180 W
+  };
+
+  var SYSTEM = {
+    idleW: 90,      // representative idle draw
+    activeW: 550    // representative active draw
+  };
+
+  /* ---------------- State ---------------- */
+  var sim = {
+    phase: 'idle',
+    phaseLeft: 4,
+    dipLeft: 0,
+    activity: 0,      // smoothed activity driving power (ramps over ~2 s)
+    samples: [],
+    sessionStart: Date.now(),
+    totalWh: 0,     // integrated total system energy
+    idleWh: 0,      // energy accrued while idle
+    promptTokens: 0,
+    genTokens: 0
+  };
+
+  var price = {
+    electricity: 0.12,
+    transfer: 0.02,
+    tax: 0.01,
+    mode: 'fixed'   // 'fixed' | 'spot'
+  };
+
+  var range = { value: '900' };
+  var charts = {};
+
+  /* ---------------- Helpers ---------------- */
+  function rand(a, b) { return a + Math.random() * (b - a); }
+  function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
+  function $(s) { return document.querySelector(s); }
+  function $$(s) { return Array.prototype.slice.call(document.querySelectorAll(s)); }
+  function fmtInt(n) { return Math.round(n).toLocaleString('en-US'); }
+  function fmt1(n) { return n.toFixed(1); }
+  function fmtEuro(n) { if (n == null || isNaN(n)) return '—'; return n < 1 ? n.toFixed(3) : n.toFixed(2); }
+  function fmtTime(t) { var d = new Date(t); return d.toTimeString().slice(0, 8); }
+  function fmtDuration(ms) {
+    var s = Math.max(0, Math.floor(ms / 1000));
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    if (h) return h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+    return m + ':' + String(sec).padStart(2, '0');
+  }
+  function hexA(hex, a) {
+    var h = hex.replace('#', '');
+    var r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+  }
+
+  /* ---------------- Simulation ---------------- */
+  function nextPhase() {
+    var order = { idle: 'prompt', prompt: 'generate', generate: 'idle' };
+    var next = order[sim.phase];
+    sim.phase = next;
+    sim.phaseLeft = rand(CONFIG.phases[next].min, CONFIG.phases[next].max);
+  }
+
+  function step(t) {
+    var dt = CONFIG.sampleDt;
+
+    if (sim.phase === 'generate' && sim.dipLeft <= 0 && Math.random() < CONFIG.dip.chance) {
+      sim.dipLeft = rand(CONFIG.dip.min, CONFIG.dip.max);
+    }
+    sim.phaseLeft -= dt;
+    if (sim.dipLeft > 0) sim.dipLeft -= dt;
+
+    var inDip = sim.dipLeft > 0;
+    var spec = inDip ? null : CONFIG.phases[sim.phase];
+    var targetActivity = inDip ? CONFIG.dip.activity : spec.activity;
+    var promptTokS = 0, genTokS = 0;
+    if (spec) {
+      promptTokS = rand(spec.promptTokS[0], spec.promptTokS[1]);
+      genTokS = rand(spec.genTokS[0], spec.genTokS[1]);
+    }
+    // ramp smoothed activity toward the target (≈2-3 s power transition)
+    sim.activity += (targetActivity - sim.activity) * 0.6;
+    var activity = clamp(sim.activity + rand(-0.015, 0.015), 0, 1);
+
+    if (!inDip) {
+      sim.promptTokens += promptTokS * dt;
+      sim.genTokens += genTokS * dt;
+    }
+
+    var gpu = CONFIG.gpus.map(function (g) {
+      return g.idleW + (g.activeW - g.idleW) * activity;
+    });
+    var sysW = CONFIG.system.overheadIdle + CONFIG.system.overheadActive * activity + gpu[0] + gpu[1] + gpu[2];
+
+    var wh = (sysW * dt) / 3600;
+    sim.totalWh += wh;
+    if (sim.phase === 'idle') sim.idleWh += wh;
+
+    var phaseNow = sim.phase;
+    if (sim.phaseLeft <= 0) nextPhase();
+
+    return { t: t, sysW: sysW, gpu: gpu, tokS: genTokS, promptTokS: promptTokS, genTokS: genTokS, phase: phaseNow, activity: activity };
+  }
+
+  function pushSample(s) {
+    sim.samples.push(s);
+    if (sim.samples.length > CONFIG.maxSamples) sim.samples.shift();
+  }
+
+  function resetSession() {
+    sim.phase = 'idle';
+    sim.phaseLeft = rand(2, 6);
+    sim.dipLeft = 0;
+    sim.activity = 0;
+    sim.samples = [];
+    sim.sessionStart = Date.now();
+    sim.totalWh = 0;
+    sim.idleWh = 0;
+    sim.promptTokens = 0;
+    sim.genTokens = 0;
+  }
+
+  /* ---------------- Pricing ---------------- */
+  function spotBase(t) {
+    var d = new Date(t);
+    var h = (d.getHours() + d.getMinutes() / 60 - 4) / 24;
+    return 0.14 + 0.08 * Math.sin(2 * Math.PI * h - Math.PI / 2);
+  }
+  function combinedRate(t) {
+    var base = price.mode === 'fixed' ? price.electricity : spotBase(t);
+    return base + price.transfer + price.tax;
+  }
+
+  /* ---------------- DOM refs ---------------- */
+  var dom = {
+    metrics: {
+      power: $('#metric-system-power'),
+      tokS: $('#metric-tok-s'),
+      jpt: $('#metric-j-per-token'),
+      energy: $('#metric-session-energy'),
+      cost: $('#metric-session-cost'),
+      cpm: $('#metric-cost-per-million')
+    },
+    gpu: {
+      power: [0, 1, 2].map(function (i) { return $('.gpu-power-value[data-gpu="' + i + '"]'); }),
+      bar: [0, 1, 2].map(function (i) { return $('.gpu-bar-fill[data-gpu="' + i + '"]'); }),
+      util: [0, 1, 2].map(function (i) { return $('.gpu-stat-value[data-gpu="util-' + i + '"]'); }),
+      vram: [0, 1, 2].map(function (i) { return $('.gpu-stat-value[data-gpu="vram-' + i + '"]'); }),
+      temp: [0, 1, 2].map(function (i) { return $('.gpu-stat-value[data-gpu="temp-' + i + '"]'); })
+    },
+    session: {
+      duration: $('#session-duration'),
+      promptTokens: $('#session-prompt-tokens'),
+      genTokens: $('#session-generated-tokens'),
+      avgSpeed: $('#session-avg-speed'),
+      totalEnergy: $('#session-total-energy'),
+      jpt: $('#session-j-per-token'),
+      totalCost: $('#session-total-cost'),
+      idlePower: $('#idle-power'),
+      activePower: $('#active-power'),
+      energySystem: $('#energy-system'),
+      energyInference: $('#energy-inference'),
+      compareFill: $('#compare-inference-fill')
+    },
+    price: {
+      combined: $('#price-combined'),
+      spotNote: $('#price-spot-note'),
+      estimated: $('#price-estimated-cost')
+    },
+    tooltip: $('#chart-tooltip'),
+    clock: $('#footer-clock')
+  };
+
+  /* ---------------- Charts ---------------- */
+  var MONO = '11px "SF Mono","JetBrains Mono","Fira Code",ui-monospace,Menlo,monospace';
+
+  function makeChart(canvas) {
+    var c = { canvas: canvas, ctx: canvas.getContext('2d'), w: 0, h: 0, hover: null };
+    resizeChart(c);
+    return c;
+  }
+  function resizeChart(c) {
+    var dpr = window.devicePixelRatio || 1;
+    var r = c.canvas.getBoundingClientRect();
+    c.w = Math.max(10, Math.round(r.width));
+    c.h = Math.max(10, Math.round(r.height));
+    c.canvas.width = Math.round(c.w * dpr);
+    c.canvas.height = Math.round(c.h * dpr);
+    c.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function chartWindow() {
+    var now = Date.now();
+    if (range.value === 'session') return [sim.sessionStart, now];
+    return [now - parseInt(range.value, 10) * 1000, now];
+  }
+  function windowData() {
+    var win = chartWindow(), t0 = win[0], t1 = win[1];
+    var data = sim.samples.filter(function (s) { return s.t >= t0 && s.t <= t1; });
+    return { t0: t0, t1: t1, data: data };
+  }
+
+  function strokeSeries(ctx, data, get, xOf, yOf, color, width, alpha) {
+    ctx.beginPath();
+    for (var i = 0; i < data.length; i++) {
+      var x = xOf(data[i].t), y = yOf(get(data[i]));
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawPower() {
+    var c = charts.power, ctx = c.ctx;
+    ctx.clearRect(0, 0, c.w, c.h);
+    var win = windowData(), t0 = win.t0, t1 = win.t1, data = win.data;
+    if (data.length < 2) return;
+
+    var padL = 44, padR = 10, padT = 10, padB = 20;
+    var pw = c.w - padL - padR, ph = c.h - padT - padB;
+    var peak = 100;
+    for (var i = 0; i < data.length; i++) if (data[i].sysW > peak) peak = data[i].sysW;
+    var maxW = Math.max(200, Math.ceil(peak / 100) * 100);
+    var xOf = function (t) { return padL + ((t - t0) / (t1 - t0)) * pw; };
+    var yOf = function (w) { return padT + (1 - w / maxW) * ph; };
+
+    // grid
+    ctx.font = MONO;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    var stepW = maxW <= 300 ? 50 : 100;
+    for (var w = 0; w <= maxW; w += stepW) {
+      var gy = yOf(w);
+      ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(c.w - padR, gy); ctx.stroke();
+      ctx.fillStyle = 'rgba(233,237,244,0.35)';
+      ctx.fillText(String(w), padL - 8, gy);
+    }
+
+    // phase bands
+    var bands = [], bStart = data[0].t, bPhase = data[0].phase;
+    for (var j = 1; j < data.length; j++) {
+      if (data[j].phase !== bPhase) {
+        bands.push([bStart, data[j].t, bPhase]);
+        bStart = data[j].t; bPhase = data[j].phase;
+      }
+    }
+    bands.push([bStart, data[data.length - 1].t, bPhase]);
+    for (var k = 0; k < bands.length; k++) {
+      var b = bands[k];
+      if (b[2] === 'prompt') { ctx.fillStyle = 'rgba(139,147,246,0.07)'; ctx.fillRect(xOf(b[0]), padT, xOf(b[1]) - xOf(b[0]), ph); }
+      else if (b[2] === 'generate') { ctx.fillStyle = 'rgba(76,201,184,0.06)'; ctx.fillRect(xOf(b[0]), padT, xOf(b[1]) - xOf(b[0]), ph); }
+    }
+
+    // GPU lines, then system on top
+    CONFIG.gpus.forEach(function (g, gi) {
+      strokeSeries(ctx, data, function (s) { return s.gpu[gi]; }, xOf, yOf, g.color, 1.25, 0.85);
+    });
+    strokeSeries(ctx, data, function (s) { return s.sysW; }, xOf, yOf, '#e8b05c', 2, 1);
+
+    // hover
+    if (c.hover) {
+      var tAt = t0 + ((c.hover.x - padL) / pw) * (t1 - t0);
+      var best = data[0], bestD = Infinity;
+      for (var m = 0; m < data.length; m++) {
+        var d = Math.abs(data[m].t - tAt);
+        if (d < bestD) { bestD = d; best = data[m]; }
+      }
+      var hx = xOf(best.t);
+      ctx.strokeStyle = 'rgba(233,237,244,0.28)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, padT + ph); ctx.stroke();
+      ctx.setLineDash([]);
+      var pts = [{ v: best.sysW, c: '#e8b05c' }];
+      CONFIG.gpus.forEach(function (g, gi) { pts.push({ v: best.gpu[gi], c: g.color }); });
+      pts.forEach(function (p) {
+        ctx.beginPath();
+        ctx.arc(hx, yOf(p.v), 3, 0, Math.PI * 2);
+        ctx.fillStyle = p.c; ctx.fill();
+        ctx.strokeStyle = 'rgba(11,14,20,0.9)'; ctx.lineWidth = 1.5; ctx.stroke();
+      });
+      showTooltip(c.hover.x, c.hover.y, best);
+    }
+  }
+
+  function drawThroughput() {
+    var c = charts.throughput, ctx = c.ctx;
+    ctx.clearRect(0, 0, c.w, c.h);
+    var win = windowData(), t0 = win.t0, t1 = win.t1, data = win.data;
+    if (data.length < 2) return;
+
+    var padL = 44, padR = 10, padT = 10, padB = 18;
+    var pw = c.w - padL - padR, ph = c.h - padT - padB;
+    var peak = 100;
+    for (var i = 0; i < data.length; i++) if (data[i].tokS > peak) peak = data[i].tokS;
+    var maxT = Math.max(200, Math.ceil(peak / 100) * 100);
+    var xOf = function (t) { return padL + ((t - t0) / (t1 - t0)) * pw; };
+    var yOf = function (v) { return padT + (1 - v / maxT) * ph; };
+
+    ctx.font = MONO;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    var stepT = maxT <= 300 ? 100 : 200;
+    for (var v = 0; v <= maxT; v += stepT) {
+      var gy = yOf(v);
+      ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(c.w - padR, gy); ctx.stroke();
+      ctx.fillStyle = 'rgba(233,237,244,0.35)';
+      ctx.fillText(String(v), padL - 8, gy);
+    }
+
+    // area
+    ctx.beginPath();
+    for (var a = 0; a < data.length; a++) {
+      var x = xOf(data[a].t), y = yOf(data[a].tokS);
+      if (a === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.lineTo(xOf(data[data.length - 1].t), yOf(0));
+    ctx.lineTo(xOf(data[0].t), yOf(0));
+    ctx.closePath();
+    var grad = ctx.createLinearGradient(0, padT, 0, padT + ph);
+    grad.addColorStop(0, hexA('#5aa2d6', 0.28));
+    grad.addColorStop(1, hexA('#5aa2d6', 0.0));
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    strokeSeries(ctx, data, function (s) { return s.tokS; }, xOf, yOf, '#5aa2d6', 1.75, 1);
+  }
+
+  function drawSparkline(i) {
+    var c = charts['spark' + i];
+    if (!c) return;
+    var ctx = c.ctx;
+    ctx.clearRect(0, 0, c.w, c.h);
+    var data = sim.samples.slice(-60).map(function (s) { return s.gpu[i]; });
+    if (data.length < 2) return;
+    var g = CONFIG.gpus[i];
+    var maxW = g.activeW * 1.05;
+    var xOf = function (idx) { return (idx / (data.length - 1)) * c.w; };
+    var yOf = function (v) { return c.h - (v / maxW) * c.h; };
+
+    ctx.beginPath();
+    data.forEach(function (v, idx) { var x = xOf(idx), y = yOf(v); if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    ctx.lineTo(c.w, c.h);
+    ctx.lineTo(0, c.h);
+    ctx.closePath();
+    var grad = ctx.createLinearGradient(0, 0, 0, c.h);
+    grad.addColorStop(0, hexA(g.color, 0.25));
+    grad.addColorStop(1, hexA(g.color, 0.0));
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.beginPath();
+    data.forEach(function (v, idx) { var x = xOf(idx), y = yOf(v); if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    ctx.strokeStyle = g.color;
+    ctx.lineWidth = 1.5;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+
+  function drawAll() {
+    drawPower();
+    drawThroughput();
+    CONFIG.gpus.forEach(function (g, i) { drawSparkline(i); });
+  }
+
+  /* ---------------- Tooltip ---------------- */
+  function showTooltip(x, y, sample) {
+    var tip = dom.tooltip;
+    var bw = tip.parentElement.clientWidth;
+    var rows = CONFIG.gpus.map(function (g, i) {
+      return '<div class="tip-row"><span class="tip-dot" style="background:' + g.color + '"></span>' + g.name + '<b>' + fmtInt(sample.gpu[i]) + ' W</b></div>';
+    }).join('');
+    tip.innerHTML =
+      '<div class="tip-time">' + fmtTime(sample.t) + '</div>' +
+      '<div class="tip-row"><span class="tip-dot" style="background:#e8b05c"></span>System<b>' + fmtInt(sample.sysW) + ' W</b></div>' +
+      rows +
+      '<div class="tip-row tip-dim">' + fmtInt(sample.tokS) + ' tok/s · ' + sample.phase + '</div>';
+    tip.hidden = false;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var left = x + 16, top = y - th - 12;
+    if (left + tw > bw) left = x - tw - 16;
+    if (left < 2) left = 2;
+    if (top < 2) top = y + 16;
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+  }
+  function hideTooltip() { dom.tooltip.hidden = true; }
+
+  /* ---------------- Panel updates ---------------- */
+  function updateMetrics(s) {
+    var jpt = sim.genTokens > 0 ? (sim.totalWh * 3600) / sim.genTokens : null;
+    var rate = combinedRate(s.t);
+    var cost = (sim.totalWh / 1000) * rate;
+    var cpm = sim.genTokens > 0 ? (cost / sim.genTokens) * 1e6 : null;
+
+    dom.metrics.power.textContent = fmtInt(s.sysW);
+    dom.metrics.tokS.textContent = fmtInt(s.tokS);
+    dom.metrics.jpt.textContent = jpt == null ? '—' : jpt.toFixed(2);
+    dom.metrics.energy.textContent = fmt1(sim.totalWh);
+    dom.metrics.cost.textContent = fmtEuro(cost);
+    dom.metrics.cpm.textContent = cpm == null ? '—' : fmtEuro(cpm);
+  }
+
+  function updateGPUs(s) {
+    CONFIG.gpus.forEach(function (g, i) {
+      var w = s.gpu[i];
+      var a = s.activity;
+      var util = Math.round(g.utilIdle + (g.utilActive - g.utilIdle) * a);
+      var temp = Math.round(g.tempIdle + (g.tempActive - g.tempIdle) * a);
+      dom.gpu.power[i].textContent = fmtInt(w);
+      dom.gpu.bar[i].style.width = clamp((w / g.activeW) * 100, 2, 100) + '%';
+      dom.gpu.util[i].textContent = util + '%';
+      dom.gpu.vram[i].textContent = g.vramUsedGB.toFixed(1) + ' / ' + g.vramGB + ' GB';
+      dom.gpu.temp[i].textContent = temp + '°C';
+    });
+  }
+
+  function updateSession(s) {
+    var now = s.t;
+    var durMs = now - sim.sessionStart;
+    var durSec = Math.max(1, durMs / 1000);
+    var promptTok = Math.round(sim.promptTokens);
+    var genTok = Math.round(sim.genTokens);
+    var avgSpeed = sim.genTokens / durSec;
+    var rate = combinedRate(now);
+    var cost = (sim.totalWh / 1000) * rate;
+    var jpt = sim.genTokens > 0 ? (sim.totalWh * 3600) / sim.genTokens : null;
+    var infWh = sim.totalWh - sim.idleWh;
+
+    dom.session.duration.textContent = fmtDuration(durMs);
+    dom.session.promptTokens.textContent = fmtInt(promptTok);
+    dom.session.genTokens.textContent = fmtInt(genTok);
+    dom.session.avgSpeed.textContent = fmt1(avgSpeed) + ' tok/s';
+    dom.session.totalEnergy.textContent = fmt1(sim.totalWh) + ' Wh';
+    dom.session.jpt.textContent = jpt == null ? '—' : jpt.toFixed(2) + ' J/tok';
+    dom.session.totalCost.textContent = '€' + fmtEuro(cost);
+
+    var modelIdle = SYSTEM.idleW;
+    var modelActive = SYSTEM.activeW;
+    var idleSum = 0, idleN = 0, actSum = 0, actN = 0;
+    for (var i = 0; i < sim.samples.length; i++) {
+      var x = sim.samples[i];
+      // steady-state only: exclude power ramps and brief dips
+      if (x.phase === 'idle' && x.activity < 0.15) { idleSum += x.sysW; idleN++; }
+      else if (x.phase !== 'idle' && x.activity > 0.75) { actSum += x.sysW; actN++; }
+    }
+    var idleP = idleN >= 5 ? idleSum / idleN : modelIdle;
+    var actP = actN >= 5 ? actSum / actN : modelActive;
+    dom.session.idlePower.textContent = fmtInt(idleP) + ' W';
+    dom.session.activePower.textContent = fmtInt(actP) + ' W';
+
+    dom.session.energySystem.textContent = fmt1(sim.totalWh) + ' Wh';
+    dom.session.energyInference.textContent = fmt1(infWh) + ' Wh';
+    var infPct = sim.totalWh > 0 ? (infWh / sim.totalWh) * 100 : 0;
+    dom.session.compareFill.style.width = clamp(infPct, 0, 100) + '%';
+  }
+
+  function updatePricing(s) {
+    var rate = combinedRate(s.t);
+    var cost = (sim.totalWh / 1000) * rate;
+    dom.price.combined.textContent = '€' + rate.toFixed(3) + '/kWh';
+    dom.price.spotNote.textContent = '€' + spotBase(s.t).toFixed(3) + '/kWh';
+    dom.price.estimated.textContent = '€' + fmtEuro(cost);
+  }
+
+  function lastSample() {
+    return sim.samples.length ? sim.samples[sim.samples.length - 1] : null;
+  }
+
+  function render(s) {
+    updateMetrics(s);
+    updateGPUs(s);
+    updateSession(s);
+    updatePricing(s);
+    drawAll();
+    if (dom.clock) dom.clock.textContent = new Date().toLocaleTimeString();
+  }
+
+  function renderPricing() {
+    var s = lastSample();
+    if (!s) return;
+    updateMetrics(s);
+    updateSession(s);
+    updatePricing(s);
+  }
+
+  /* ---------------- Events ---------------- */
+  function bindEvents() {
+    $$('.range-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        $$('.range-btn').forEach(function (b) { b.classList.remove('is-active'); });
+        btn.classList.add('is-active');
+        range.value = btn.getAttribute('data-range');
+        drawAll();
+      });
+    });
+
+    $('#price-electricity').addEventListener('input', function (e) { price.electricity = Math.max(0, parseFloat(e.target.value) || 0); renderPricing(); });
+    $('#price-transfer').addEventListener('input', function (e) { price.transfer = Math.max(0, parseFloat(e.target.value) || 0); renderPricing(); });
+    $('#price-tax').addEventListener('input', function (e) { price.tax = Math.max(0, parseFloat(e.target.value) || 0); renderPricing(); });
+
+    $$('#pricing-fixed, #pricing-spot').forEach(function (r) {
+      r.addEventListener('change', function () {
+        price.mode = r.id === 'pricing-spot' ? 'spot' : 'fixed';
+        $$('.mode-group label').forEach(function (l) { l.classList.remove('is-active'); });
+        var lbl = r.closest('label');
+        if (lbl) lbl.classList.add('is-active');
+        renderPricing();
+      });
+    });
+
+    $('#btn-reset').addEventListener('click', function () {
+      resetSession();
+      var s = step(Date.now());
+      pushSample(s);
+      render(s);
+    });
+
+    var pCanvas = charts.power.canvas;
+    pCanvas.addEventListener('mousemove', function (e) {
+      var r = pCanvas.getBoundingClientRect();
+      charts.power.hover = { x: e.clientX - r.left, y: e.clientY - r.top };
+      drawPower();
+    });
+    pCanvas.addEventListener('mouseleave', function () {
+      charts.power.hover = null;
+      hideTooltip();
+      drawPower();
+    });
+
+    var resizeT;
+    window.addEventListener('resize', function () {
+      clearTimeout(resizeT);
+      resizeT = setTimeout(function () {
+        Object.keys(charts).forEach(function (k) { resizeChart(charts[k]); });
+        drawAll();
+      }, 100);
+    });
+  }
+
+  /* ---------------- Boot ---------------- */
+  function preseed() {
+    var now = Date.now();
+    sim.sessionStart = now - CONFIG.preseedSeconds * 1000;
+    sim.phase = 'idle';
+    sim.phaseLeft = rand(2, 8);
+    sim.dipLeft = 0;
+    for (var i = CONFIG.preseedSeconds; i >= 1; i--) {
+      pushSample(step(now - i * 1000));
+    }
+  }
+
+  function init() {
+    charts.power = makeChart($('#powerChart'));
+    charts.throughput = makeChart($('#throughputChart'));
+    CONFIG.gpus.forEach(function (g, i) { charts['spark' + i] = makeChart($('.sparkline[data-gpu="' + i + '"]')); });
+
+    bindEvents();
+    preseed();
+    render(lastSample());
+
+    setInterval(function () {
+      var ns = step(Date.now());
+      pushSample(ns);
+      render(ns);
+    }, 1000);
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
