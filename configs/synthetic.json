@@ -1,0 +1,32 @@
+{
+  "listen": "127.0.0.1:8080",
+  "collectors": {
+    "synthetic": {
+      "enabled": true,
+      "gpu_count": 3,
+      "interval": "1s",
+      "script": [
+        {
+          "at": 5,
+          "action": "metric_status",
+          "metric": "power",
+          "status": "missing"
+        },
+        {
+          "at": 6,
+          "action": "metric_status",
+          "metric": "power",
+          "status": "valid"
+        },
+        {
+          "at": 10,
+          "action": "remove_last_gpu"
+        },
+        {
+          "at": 15,
+          "action": "restore_gpus"
+        }
+      ]
+    }
+  }
+}
