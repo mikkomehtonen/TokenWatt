@@ -49,11 +49,13 @@ const (
 )
 
 // IdentityQuality describes whether ID can be treated as a permanent device
-// identity. Degraded identities are never silently joined to a later device.
+// identity. Topology identities are host-local and degraded identities are
+// never silently joined to a later device.
 type IdentityQuality string
 
 const (
 	IdentityStable   IdentityQuality = "stable"
+	IdentityTopology IdentityQuality = "topology"
 	IdentityDegraded IdentityQuality = "degraded"
 	IdentityUnknown  IdentityQuality = "unknown"
 )
@@ -87,7 +89,7 @@ func (d Device) Validate() error {
 		return fmt.Errorf("invalid device presence %q", d.Presence)
 	}
 	switch d.IdentityQuality {
-	case "", IdentityStable, IdentityDegraded, IdentityUnknown:
+	case "", IdentityStable, IdentityTopology, IdentityDegraded, IdentityUnknown:
 	default:
 		return fmt.Errorf("invalid device identity quality %q", d.IdentityQuality)
 	}

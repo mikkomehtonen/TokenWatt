@@ -198,6 +198,9 @@ func writeHumanSource(output *strings.Builder, source SourceReport) {
 	fmt.Fprintf(output, "  devices: %d; samples: %d\n", len(source.Devices), len(source.Samples))
 	for _, device := range source.Devices {
 		fmt.Fprintf(output, "  - %s: %s [%s, %s]\n", device.ID, device.Name, device.Presence, device.IdentityQuality)
+		if device.IdentityReason != "" {
+			fmt.Fprintf(output, "    identity: %s\n", device.IdentityReason)
+		}
 	}
 	for _, capability := range source.Capabilities {
 		writeHumanCapability(output, capability)

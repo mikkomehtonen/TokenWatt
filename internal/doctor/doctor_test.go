@@ -119,6 +119,22 @@ func assertDoctorFormats(t *testing.T, report Report) {
 	}
 }
 
+func TestWriteHumanIncludesIdentityReason(t *testing.T) {
+	source := model.Source{ID: "hwmon", Type: model.SourceTypeHWMon, Name: "Linux hwmon"}
+	device := fakeDevice(source)
+	device.ID = "hwmon:usb:0000:00:14.0:12.2:1b1c:1c1f"
+	device.IdentityQuality = model.IdentityTopology
+	device.IdentityReason = "host-local PCI/USB topology identity"
+	report := Report{Sources: []SourceReport{{Source: source, Devices: []model.Device{device}}}}
+	var output bytes.Buffer
+	if err := WriteHuman(&output, report); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "[present, topology]") || !strings.Contains(output.String(), "identity: host-local PCI/USB topology identity") {
+		t.Fatalf("human report = %s", output.String())
+	}
+}
+
 func TestRunDiscoveryFailureStillPollsAndReportsPartialData(t *testing.T) {
 	source := model.Source{ID: "nvml", Type: model.SourceTypeNVML, Name: "NVIDIA NVML"}
 	device := fakeDevice(source)

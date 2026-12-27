@@ -1,6 +1,6 @@
 # TokenWatt architecture
 
-**Status:** Milestone 1 and Milestone 2A implemented; Milestone 2B physical-hardware validation is pending
+**Status:** Milestone 1 and Milestone 2A implemented; initial Milestone 2B target-hardware validation reported, with full verification still open
 
 **Date:** 2026-12-27
 
@@ -130,7 +130,15 @@ A missing, unsupported, or invalid value has a null value, never numeric zero. A
 
 ### 5.3 Stable identities and dynamic discovery
 
-Device IDs are stable identities, not array indices. GPU collectors should prefer NVML UUIDs; retain serial, PCI address, driver version, and current index only as secondary metadata. PSU/hwmon devices use stable device/USB identity where available; a changing `/sys/class/hwmon/hwmonX` path is only a discovery hint. If a stable identity cannot be established, mark identity quality degraded rather than treating a reused index as the same device.
+Device IDs are stable identities, not array indices. GPU collectors should prefer NVML UUIDs; retain serial, PCI address, driver version, and current index only as secondary metadata. A changing `/sys/class/hwmon/hwmonX` path is only a discovery hint.
+
+PSU/hwmon identities use the following priority order:
+
+1. A device-specific serial with its USB vendor and product IDs produces `hwmon:usb:<vendor>:<product>:<serial>`, with identity quality `stable` and metadata `identity_method: serial`.
+2. If the serial is unavailable, valid USB vendor/product IDs combined with the PCI USB controller and USB device path produce `hwmon:usb:<PCI-controller>:<USB-devpath>:<vendor>:<product>`, with identity quality `topology` and metadata `identity_method: usb_topology`. This distinguishes identical devices connected to different ports.
+3. If neither identity can be established, the existing `hwmon:degraded:<hwmonX>` fallback is marked `degraded` rather than treating a reused index as the same device.
+
+The collector resolves sysfs symbolic links before inspecting parents. It reads USB attributes only from the selected USB device directory, never from an ancestor hub or host controller. Topology IDs exclude the hwmon index, USB device number, USB bus enumeration number, and HID instance suffix. Topology IDs are **host-local**: they cannot guarantee physical device identity after port changes, hardware migration, or device replacement. They are not permanent cross-host identities; a port/topology change or replacement must not be assumed to be the same physical device without a device-specific serial.
 
 Channel IDs combine stable device identity and normalized metric identity, for example `synthetic:gpu:0:power`. A device disappearing closes its future live coverage and marks its latest values missing; reappearance receives a new epoch and must not be joined across an unknown interval. The synthetic collector demonstrates stable identities, removal, and reappearance with epoch changes.
 
@@ -293,7 +301,7 @@ The default test suite uses fake/manual clocks, fake NVML backends, fake sysfs f
 - missing, invalid, unsupported, and stale values, including JSON null rather than zero;
 - deterministic synthetic values, scripts, dynamic counts, disappearance/reappearance, and epochs;
 - heterogeneous NVML discovery, UUID/index changes, degraded identities, per-metric failures, energy conversion/reset/gap epochs, and lifecycle cleanup;
-- hwmon driver filtering, stable/degraded USB identities, index changes, DC/rail/AC-voltage mapping, unavailable AC power, and isolated sensor errors;
+- hwmon driver filtering, serial and host-local topology USB identities, multiple identical devices, index/enumeration changes, ancestor-attribute isolation, missing attributes, degraded fallbacks, DC/rail/AC-voltage mapping, unavailable AC power, and isolated sensor errors;
 - collector failures, partial discovery, stale/missing degradation, bounded history, retention, and concurrent access;
 - bounded fan-out and slow-consumer coalescing;
 - application cancellation/shutdown, REST responses, real-hardware DTO projection, doctor human/JSON output, and SSE behavior.
@@ -365,7 +373,7 @@ A future engine configuration will use Basalt at `http://127.0.0.1:1234`, never 
 | NVML cumulative energy API | **M2B pending:** verify actual availability, resets/driver reloads, resolution, boundaries, invalid values, and cross-validation against integrated power. M2A only detects and transports the counter. |
 | PSU telemetry | **M2B pending:** verify the actual Ubuntu kernel/driver, USB connection, permissions, channel labels, DC/rail semantics, and AC voltage. The Corsair mapping does not estimate AC power. |
 | Basalt API contract | Pin/verify Basalt 0.11.0 response schemas, counter semantics, generations, speculative fields, and short-request events with sanitized fixtures and a separate smoke test. |
-| Hardware identity/topology | Verify stable identities and behavior across driver restarts, GPU removal/replacement, PCIe changes, and migration to another machine. |
+| Hardware identity/topology | Verify serial-based identities across driver restarts and replacement; treat PCI/USB topology identities as host-local and recheck them after port changes, hardware migration, or device replacement. |
 | Sampling and coverage | Validate 1-second collection and gap/staleness thresholds on real sources; prove common coverage before deriving efficiency. |
 | Resource use/security | Soak-test queues, history, and future SQLite writes; add authentication before any non-loopback deployment. |
 
@@ -385,9 +393,11 @@ Implement the Go module, strict configuration, normalized model, clocks, collect
 
 Implement NVML/hwmon collectors behind the existing contract, dynamic capabilities, hot add/remove handling, graceful degradation, doctor diagnostics, and deterministic fake-backend/filesystem tests. Expose cumulative NVML energy readings and counter epochs without integrating energy. **M2A exit:** hardware-independent tests and synthetic smoke validation pass.
 
-### Milestone 2B — Physical-hardware validation (pending)
+### Milestone 2B — Physical-hardware validation (initial target run reported; full verification open)
 
-Validate the implementation on the actual NVIDIA GPUs and Corsair PSU, including driver/library behavior, identities, channel semantics, energy-counter availability/resets, and independent-tool comparisons. Record results separately; do not claim M2B from fake tests or from the supplied hardware description. Integrated-power fallback and energy integration remain Milestone 4 work.
+The initial target run reported discovery of three NVIDIA GPUs, 42 valid GPU telemetry metrics, cumulative energy counters on every GPU, and a 60-second idle check consistent with board power. It also reported discovery of the Corsair HX1500i with 14 valid telemetry samples. That PSU had no device serial, so the collector now provides the host-local topology identity described above instead of relying on the degraded hwmon-index fallback. These are reported hardware results, not results from the deterministic default suite.
+
+Complete validation of driver/library behavior, identities, channel semantics, energy-counter availability/resets, and independent-tool comparisons remains open. Record results separately; do not claim full M2B from fake tests or from the supplied hardware description. Integrated-power fallback and energy integration remain Milestone 4 work.
 
 ### Milestone 3 — Basalt adapter
 

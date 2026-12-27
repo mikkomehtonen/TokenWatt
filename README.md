@@ -1,8 +1,8 @@
 # TokenWatt
 
-TokenWatt is a local, hardware-independent monitoring application for LLM inference. This repository implements **Milestone 1** and **Milestone 2A**: a Go backend, strict configuration, normalized telemetry, bounded live state, deterministic synthetic telemetry, real NVIDIA NVML and Linux Corsair PSU collectors, a diagnostic CLI, and a minimal REST/SSE API.
+TokenWatt is a local, hardware-independent monitoring application for LLM inference. This repository implements **Milestone 1** and **Milestone 2A**: a Go backend, strict configuration, normalized telemetry, bounded live state, deterministic synthetic telemetry, real NVIDIA NVML and Linux Corsair PSU collectors, a diagnostic CLI, and a minimal REST/SSE API. An initial **Milestone 2B** target-hardware validation has also been reported; see the validation notes below.
 
-**Milestone 2B physical-hardware validation is pending.** The development environment used for the default tests does not provide the physical GPUs/PSU needed to verify real driver behavior. Fake-backend and fake-filesystem tests do not constitute hardware validation.
+The default development environment does not provide physical hardware, so fake-backend and fake-filesystem tests do not constitute hardware validation. The initial target run discovered all three NVIDIA GPUs, 42 valid GPU telemetry metrics, and cumulative energy counters, and confirmed idle energy-counter deltas against board power over 60 seconds. It also discovered the Corsair HX1500i with 14 valid telemetry samples. The PSU had no device serial, so its identity now uses the documented host-local USB topology fallback rather than the degraded hwmon-index identity. Full M2B verification remains open.
 
 The existing `index.html` and `docs/UI_PROTO_SPEC.md` are preserved as visual references; there is no production frontend yet.
 
@@ -17,7 +17,7 @@ Implemented:
 - Collector lifecycle, dynamic discovery, partial-discovery degradation, bounded live history, latest-state projection, and nonblocking fan-out.
 - Explicitly enabled synthetic GPU telemetry with scripted metric states and device removal/restoration.
 - **M2A NVML collector:** runtime-loaded NVML through `purego`, dynamic heterogeneous GPU discovery, UUID-preferred identities, live metrics, optional capabilities, and cumulative energy readings when supported. It does not invoke `nvidia-smi` and does not require NVIDIA headers or CGO at build time.
-- **M2A hwmon collector:** dynamic Linux driver/device discovery for supported Corsair PSUs, stable USB identities where available, per-channel errors, DC output/rail output/voltage units, and explicit unavailability of AC input power.
+- **M2A hwmon collector:** dynamic Linux driver/device discovery for supported Corsair PSUs, serial-preferred stable USB identities with host-local topology fallback, per-channel errors, DC output/rail output/voltage units, and explicit unavailability of AC input power.
 - `tokenwatt doctor` with human-readable and JSON reports.
 - `GET /api/v1/health`, `/hardware`, `/live`, and `/events` (SSE), including real-hardware metadata and energy counter fields.
 
@@ -93,7 +93,7 @@ Run a one-pass diagnostic without starting the HTTP server:
 ./tokenwatt doctor -config /path/to/config.json -json
 ```
 
-The global configuration form `./tokenwatt -config /path/to/config.json doctor -json` is also accepted. The report includes source status, discovered devices, normalized samples, capabilities, and local errors. Discovery and polling have separate timeout budgets, polling is attempted after discovery failure, and collectors are closed before the command exits. A completed report is informational and exits successfully even when optional hardware is unavailable; configuration and output errors fail the command.
+The global configuration form `./tokenwatt -config /path/to/config.json doctor -json` is also accepted. The report includes source status, discovered devices, normalized samples, capabilities, and local errors. Device identity quality and any identity reason are included in JSON and human output; topology identities are explicitly labelled as host-local. Discovery and polling have separate timeout budgets, polling is attempted after discovery failure, and collectors are closed before the command exits. A completed report is informational and exits successfully even when optional hardware is unavailable; configuration and output errors fail the command.
 
 NVML energy values are exposed in watt-hours with a counter epoch. A counter decrease or a query gap starts a new epoch instead of joining readings across an unknown interval. Actual NVML energy support, reset behavior, resolution, and driver-reload semantics remain M2B checks.
 
@@ -103,6 +103,8 @@ The Corsair hwmon mapping is deliberately narrow:
 - `power2_input`–`power4_input` → individual rail outputs (`psu_rail_output`);
 - `in0_input` → AC input voltage;
 - AC input power → unavailable, because this collector neither measures nor estimates it.
+
+When a PSU exposes valid USB vendor/product IDs but no device serial, the collector uses `hwmon:usb:<PCI-controller>:<USB-devpath>:<vendor>:<product>` with `identity_quality: topology` and `identity_method: usb_topology`. For example, a PSU at PCI controller `0000:00:14.0`, USB devpath `12.2`, vendor `1b1c`, and product `1c1f` receives `hwmon:usb:0000:00:14.0:12.2:1b1c:1c1f`. The identity excludes hwmon indices, USB device numbers, bus enumeration numbers, and HID instance suffixes. It distinguishes identical devices on different ports, but is **host-local** and cannot guarantee physical identity after port changes, hardware migration, or device replacement. Serial-based identities remain preferred and stable; incomplete identities retain the degraded fallback.
 
 ## Inspect the API
 
