@@ -16,6 +16,8 @@ func TestApplicationShutdownAndContextCancellation(t *testing.T) {
 	cfg := config.Default()
 	cfg.Listen = "127.0.0.1:8080"
 	cfg.Collectors.Synthetic.Enabled = true
+	cfg.Collectors.NVML.Enabled = false
+	cfg.Collectors.HWMon.Enabled = false
 	cfg.Collectors.Synthetic.GPUCount = 1
 	cfg.Collectors.Synthetic.Interval = config.Duration{Duration: time.Hour}
 	application, err := New(cfg, clock.NewManual(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)))

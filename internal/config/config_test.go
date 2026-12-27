@@ -19,6 +19,9 @@ func TestDefaultConfiguration(t *testing.T) {
 	if cfg.Collectors.Synthetic.Interval.Duration != time.Second {
 		t.Fatalf("default interval = %v", cfg.Collectors.Synthetic.Interval.Duration)
 	}
+	if !cfg.Collectors.NVML.Enabled || !cfg.Collectors.HWMon.Enabled {
+		t.Fatal("real hardware collectors should be enabled independently by default")
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("defaults are invalid: %v", err)
 	}
@@ -35,6 +38,25 @@ func TestLoadConfigurationAndExplicitZeroGPUs(t *testing.T) {
 	}
 	if cfg.Collectors.Synthetic.GPUCount != 0 || cfg.Collectors.Synthetic.Interval.Duration != 250*time.Millisecond {
 		t.Fatalf("loaded synthetic config = %+v", cfg.Collectors.Synthetic)
+	}
+}
+
+func TestLoadHardwareConfiguration(t *testing.T) {
+	path := writeConfig(t, `{
+		"collectors": {
+			"nvml": {"enabled": false, "interval": "250ms", "discovery_timeout": "1s", "poll_timeout": "2s"},
+			"hwmon": {"enabled": false, "sysfs_root": "/fake/hwmon"}
+		}
+	}`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Collectors.NVML.Enabled || cfg.Collectors.NVML.Interval.Duration != 250*time.Millisecond || cfg.Collectors.NVML.PollTimeout.Duration != 2*time.Second {
+		t.Fatalf("NVML config = %+v", cfg.Collectors.NVML)
+	}
+	if cfg.Collectors.HWMon.Enabled || cfg.Collectors.HWMon.SysfsRoot != "/fake/hwmon" || cfg.Collectors.HWMon.DiscoveryTimeout.Duration != 2*time.Second {
+		t.Fatalf("hwmon config = %+v", cfg.Collectors.HWMon)
 	}
 }
 

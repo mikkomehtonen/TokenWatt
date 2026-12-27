@@ -151,6 +151,77 @@ func assertSSEHeartbeat(t *testing.T, manual *clock.Manual, reader *bufio.Reader
 	}
 }
 
+func TestRealHardwareMetadataAndCounterFieldsAreProjected(t *testing.T) {
+	assertRealHardwareLive(t, realHardwareLive(t))
+}
+
+func realHardwareLive(t *testing.T) liveDTO {
+	t.Helper()
+	manual := clock.NewManual(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC))
+	store := telemetry.NewStore(128, time.Hour)
+	broker := telemetry.NewBroker(store.Snapshot(), 8)
+	source := model.Source{ID: "nvml", Type: model.SourceTypeNVML, Name: "NVIDIA NVML"}
+	device := model.Device{
+		ID: "nvml:GPU-a", SourceID: source.ID, Kind: "gpu", Name: "Test GPU",
+		Presence: model.PresencePresent, IdentityQuality: model.IdentityStable,
+		Metadata: map[string]any{"uuid": "GPU-a", "architecture": "Ada Lovelace"},
+	}
+	device.Channels = []model.Channel{
+		{ID: device.ID + ":power_limit", DeviceID: device.ID, SourceID: source.ID, Metric: model.MetricPowerLimit, Unit: model.UnitWatts, PowerScope: model.PowerScopeGPUBoard},
+		{ID: device.ID + ":energy_total", DeviceID: device.ID, SourceID: source.ID, Metric: model.MetricEnergy, Unit: model.UnitWattHours, PowerScope: model.PowerScopeGPUBoard},
+	}
+	limit := 320.5
+	energy := 2.5
+	now := manual.Now().UTC()
+	samples := []model.Sample{
+		{SchemaVersion: model.SchemaVersion, Source: source, DeviceID: device.ID, Channel: device.Channels[0], ObservedAt: now, ReceivedAt: now, Sequence: 1, Epoch: 1, Metric: model.Metric{Value: &limit, Unit: model.UnitWatts, PowerScope: model.PowerScopeGPUBoard, Status: model.MetricValid, Nature: model.NatureMeasured}},
+		{SchemaVersion: model.SchemaVersion, Source: source, DeviceID: device.ID, Channel: device.Channels[1], ObservedAt: now, ReceivedAt: now, Sequence: 1, Epoch: 1, Metric: model.Metric{Value: &energy, Unit: model.UnitWattHours, PowerScope: model.PowerScopeGPUBoard, Status: model.MetricValid, Nature: model.NatureMeasured, CounterEpoch: "counter-1"}},
+	}
+	store.Publish(telemetry.CollectResult{Source: source, Devices: []model.Device{device}, Samples: samples, ReceivedAt: now})
+	handler := New(store, broker, manual)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/live", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /live status = %d", recorder.Code)
+	}
+	var live liveDTO
+	if err := json.Unmarshal(recorder.Body.Bytes(), &live); err != nil {
+		t.Fatal(err)
+	}
+	return live
+}
+
+func assertRealHardwareLive(t *testing.T, live liveDTO) {
+	t.Helper()
+	if live.Synthetic || len(live.Devices) != 1 || live.Devices[0].IdentityQuality != "stable" || live.Devices[0].Metadata["uuid"] != "GPU-a" {
+		t.Fatalf("real hardware projection = %+v", live)
+	}
+	limit := findLiveSample(live.Samples, model.MetricPowerLimit)
+	energy := findLiveSample(live.Samples, model.MetricEnergy)
+	if limit.Channel.ID == "" || energy.Channel.ID == "" {
+		t.Fatalf("hardware samples were not projected: %+v", live.Samples)
+	}
+	if limit.Metric.PowerScope != "gpu_board" || !dtoValueEqual(limit.Metric.Value, 320.5) {
+		t.Fatalf("power-limit projection = %+v", limit.Metric)
+	}
+	if energy.Metric.CounterEpoch != "counter-1" || !dtoValueEqual(energy.Metric.Value, 2.5) {
+		t.Fatalf("energy projection = %+v", energy.Metric)
+	}
+}
+
+func findLiveSample(samples []sampleDTO, kind model.MetricKind) sampleDTO {
+	for _, sample := range samples {
+		if sample.Channel.Metric == string(kind) {
+			return sample
+		}
+	}
+	return sampleDTO{}
+}
+
+func dtoValueEqual(got *float64, want float64) bool {
+	return got != nil && *got == want
+}
+
 func newTestHandler(t *testing.T, script []config.ScriptEvent) (*Handler, *clock.Manual, *telemetry.Runner, *simulate.Collector) {
 	t.Helper()
 	manual := clock.NewManual(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC))

@@ -25,6 +25,8 @@ type CollectResult struct {
 	DiscoveryFailed bool
 	PollFailed      bool
 	Degraded        bool
+	Detail          string
+	Capabilities    []model.Capability
 }
 
 // Snapshot is an immutable-by-convention projection of live state.
@@ -132,8 +134,19 @@ func (s *Store) updateUpdatedAt(now time.Time) {
 
 func (s *Store) applyDevices(result CollectResult) bool {
 	if result.DiscoveryFailed {
+		// Keep the known device map and stable identities, but do not claim that
+		// a failed discovery confirmed their presence. Partial discovery results
+		// are retained as unknown and can still be polled without being presented
+		// as freshly confirmed devices.
 		s.markDevicesUnknown(result.Source.ID)
-		return result.Degraded
+		degraded := result.Degraded
+		seen := make(map[string]struct{}, len(result.Devices))
+		for _, device := range result.Devices {
+			if !s.recordDevice(device, seen, model.PresenceUnknown) {
+				degraded = true
+			}
+		}
+		return degraded
 	}
 	return s.applyDiscoveredDevices(result)
 }
@@ -159,14 +172,38 @@ func (s *Store) applyDiscoveredDevices(result CollectResult) bool {
 }
 
 func (s *Store) recordDiscoveredDevice(device model.Device, seen map[string]struct{}) bool {
-	device.Presence = model.PresencePresent
+	return s.recordDevice(device, seen, model.PresencePresent)
+}
+
+func (s *Store) recordDevice(device model.Device, seen map[string]struct{}, presence model.Presence) bool {
+	device.Presence = presence
 	if err := device.Validate(); err != nil {
 		return false
 	}
 	key := deviceKey(device.SourceID, device.ID)
 	s.devices[key] = cloneDevice(device)
+	s.markRemovedChannelsLocked(device)
 	seen[key] = struct{}{}
 	return true
+}
+
+func (s *Store) markRemovedChannelsLocked(device model.Device) {
+	present := make(map[string]struct{}, len(device.Channels))
+	for _, channel := range device.Channels {
+		present[channel.ID] = struct{}{}
+	}
+	for key, sample := range s.latest {
+		if sample.Source.ID != device.SourceID || sample.DeviceID != device.ID {
+			continue
+		}
+		if _, ok := present[sample.Channel.ID]; ok {
+			continue
+		}
+		sample.Metric.Status = model.MetricMissing
+		sample.Metric.Value = nil
+		sample.Metric.Detail = "channel missing"
+		s.latest[key] = sample
+	}
 }
 
 func (s *Store) markDevicesUnknown(sourceID string) {
@@ -189,6 +226,8 @@ func (s *Store) updateSourceState(result CollectResult, now time.Time, degraded 
 	state := s.sources[result.Source.ID]
 	state.Source = result.Source
 	state.Status = status
+	state.Capabilities = append([]model.Capability(nil), result.Capabilities...)
+	state.Detail = result.Detail
 	if !now.IsZero() {
 		attempt := now
 		state.LastAttemptAt = &attempt
@@ -351,7 +390,42 @@ func cloneDevice(device model.Device) model.Device {
 	if device.Channels == nil {
 		device.Channels = []model.Channel{}
 	}
+	device.Metadata = cloneMetadata(device.Metadata)
 	return device
+}
+
+func cloneMetadata(metadata map[string]any) map[string]any {
+	if metadata == nil {
+		return nil
+	}
+	cloned := make(map[string]any, len(metadata))
+	for key, value := range metadata {
+		cloned[key] = cloneMetadataValue(value)
+	}
+	return cloned
+}
+
+func cloneMetadataValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return cloneMetadata(typed)
+	case []any:
+		result := make([]any, len(typed))
+		for i, item := range typed {
+			result[i] = cloneMetadataValue(item)
+		}
+		return result
+	case map[string]string:
+		result := make(map[string]string, len(typed))
+		for key, item := range typed {
+			result[key] = item
+		}
+		return result
+	case []string:
+		return append([]string(nil), typed...)
+	default:
+		return value
+	}
 }
 
 func cloneSample(sample model.Sample) model.Sample {
@@ -363,6 +437,7 @@ func cloneSample(sample model.Sample) model.Sample {
 }
 
 func cloneSourceState(state model.SourceState) model.SourceState {
+	state.Capabilities = append([]model.Capability(nil), state.Capabilities...)
 	if state.LastAttemptAt != nil {
 		value := *state.LastAttemptAt
 		state.LastAttemptAt = &value

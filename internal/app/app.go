@@ -14,12 +14,12 @@ import (
 	"tokenwatt/internal/clock"
 	"tokenwatt/internal/config"
 	"tokenwatt/internal/telemetry"
-	"tokenwatt/internal/telemetry/simulate"
+	"tokenwatt/internal/telemetry/factory"
 )
 
 const shutdownTimeout = 5 * time.Second
 
-// App owns the Milestone 1 dependency graph and its cancellable HTTP server.
+// App owns the telemetry dependency graph and its cancellable HTTP server.
 type App struct {
 	config     config.Config
 	clock      clock.Clock
@@ -52,9 +52,7 @@ func New(cfg config.Config, clockImpl clock.Clock) (*App, error) {
 		broker: broker,
 		runner: runner,
 	}
-	if cfg.Collectors.Synthetic.Enabled {
-		application.collectors = append(application.collectors, simulate.New(cfg.Collectors.Synthetic, clockImpl))
-	}
+	application.collectors = factory.New(cfg, clockImpl)
 	handler := api.New(store, broker, clockImpl)
 	application.server = &http.Server{
 		Handler:           handler,

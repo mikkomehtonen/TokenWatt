@@ -1,4 +1,4 @@
-// Package config loads and validates TokenWatt's Milestone 1 configuration.
+// Package config loads and validates TokenWatt's application configuration.
 package config
 
 import (
@@ -13,15 +13,33 @@ import (
 	"time"
 )
 
-// Config is the complete Milestone 1 application configuration.
+// Config is the complete application configuration.
 type Config struct {
 	Listen     string     `json:"listen"`
 	Collectors Collectors `json:"collectors"`
 }
 
-// Collectors contains only collectors implemented in Milestone 1.
+// Collectors contains the implemented synthetic and hardware collectors.
 type Collectors struct {
 	Synthetic Synthetic `json:"synthetic"`
+	NVML      Hardware  `json:"nvml"`
+	HWMon     HWMon     `json:"hwmon"`
+}
+
+// Hardware configures a real hardware collector. Hardware collection is
+// independent of the explicitly enabled synthetic collector.
+type Hardware struct {
+	Enabled          bool     `json:"enabled"`
+	Interval         Duration `json:"interval"`
+	DiscoveryTimeout Duration `json:"discovery_timeout"`
+	PollTimeout      Duration `json:"poll_timeout"`
+}
+
+// HWMon configures Linux hwmon discovery. SysfsRoot is injectable for tests;
+// production uses /sys/class/hwmon by default.
+type HWMon struct {
+	Hardware
+	SysfsRoot string `json:"sysfs_root"`
 }
 
 // Synthetic configures the explicitly enabled backend simulator.
@@ -75,6 +93,21 @@ func Default() Config {
 				GPUCount: 1,
 				Interval: Duration{Duration: time.Second},
 			},
+			NVML: Hardware{
+				Enabled:          true,
+				Interval:         Duration{Duration: time.Second},
+				DiscoveryTimeout: Duration{Duration: 2 * time.Second},
+				PollTimeout:      Duration{Duration: 5 * time.Second},
+			},
+			HWMon: HWMon{
+				Hardware: Hardware{
+					Enabled:          true,
+					Interval:         Duration{Duration: time.Second},
+					DiscoveryTimeout: Duration{Duration: 2 * time.Second},
+					PollTimeout:      Duration{Duration: 5 * time.Second},
+				},
+				SysfsRoot: "/sys/class/hwmon",
+			},
 		},
 	}
 }
@@ -118,6 +151,15 @@ func (c Config) Validate() error {
 	if err := validateSynthetic(c.Collectors.Synthetic); err != nil {
 		return err
 	}
+	if err := validateHardware("nvml", c.Collectors.NVML); err != nil {
+		return err
+	}
+	if err := validateHardware("hwmon", c.Collectors.HWMon.Hardware); err != nil {
+		return err
+	}
+	if c.Collectors.HWMon.SysfsRoot == "" {
+		return errors.New("collectors.hwmon.sysfs_root cannot be empty")
+	}
 	return validateScript(c.Collectors.Synthetic.Script)
 }
 
@@ -127,6 +169,19 @@ func validateSynthetic(synthetic Synthetic) error {
 	}
 	if synthetic.GPUCount < 0 {
 		return errors.New("collectors.synthetic.gpu_count cannot be negative")
+	}
+	return nil
+}
+
+func validateHardware(name string, hardware Hardware) error {
+	if hardware.Interval.Duration <= 0 {
+		return fmt.Errorf("collectors.%s.interval must be greater than zero", name)
+	}
+	if hardware.DiscoveryTimeout.Duration <= 0 {
+		return fmt.Errorf("collectors.%s.discovery_timeout must be greater than zero", name)
+	}
+	if hardware.PollTimeout.Duration <= 0 {
+		return fmt.Errorf("collectors.%s.poll_timeout must be greater than zero", name)
 	}
 	return nil
 }

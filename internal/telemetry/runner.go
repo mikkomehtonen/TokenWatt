@@ -23,6 +23,19 @@ type Collector interface {
 	Close() error
 }
 
+// TimeoutCollector lets a hardware collector specify independent discovery and
+// polling budgets. Context cancellation is cooperative; native NVML calls are
+// synchronous and are not interrupted by these contexts.
+type TimeoutCollector interface {
+	DiscoveryTimeout() time.Duration
+	PollTimeout() time.Duration
+}
+
+// CapabilityReporter exposes safe, source-neutral capability state.
+type CapabilityReporter interface {
+	Capabilities() []model.Capability
+}
+
 // Runner owns collector goroutines and serializes publication to the store and
 // broker. A slow collector is isolated by its context and does not block HTTP.
 type Runner struct {
@@ -90,8 +103,10 @@ func (r *Runner) Start(ctx context.Context, collectors ...Collector) error {
 	return nil
 }
 
-// Collect performs one synchronous collection pass. It is also useful for
-// deterministic tests that advance a manual clock without waiting for a ticker.
+// Collect performs one synchronous collection pass. Discovery and polling get
+// separate contexts so a slow discovery does not consume the polling budget.
+// Polling is still attempted after a discovery failure, unless the parent is
+// canceled. Native calls remain synchronous and are not cancellation-safe.
 func (r *Runner) Collect(ctx context.Context, collector Collector) error {
 	if collector == nil {
 		return errors.New("telemetry collector cannot be nil")
@@ -100,11 +115,59 @@ func (r *Runner) Collect(ctx context.Context, collector Collector) error {
 		return fmt.Errorf("collector %q interval must be positive", collector.Source().ID)
 	}
 	r.store.RegisterSource(collector.Source())
-	collectionContext, cancel := context.WithTimeout(ctx, collector.Interval())
-	defer cancel()
+	discoveryContext, cancelDiscovery := context.WithTimeout(ctx, timeoutFor(collector, true))
+	devices, discoveryErr := collector.Discover(discoveryContext)
+	cancelDiscovery()
+	pollContext, cancelPoll := context.WithTimeout(ctx, timeoutFor(collector, false))
+	samples, pollErr := collector.Poll(pollContext)
+	cancelPoll()
 
-	devices, discoveryErr := collector.Discover(collectionContext)
-	samples, pollErr := collector.Poll(collectionContext)
+	validDevices, normalized, sampleErrors := r.normalize(collector, devices, samples)
+	degraded := len(sampleErrors) > 0 || hasUnavailableSamples(normalized)
+	result := CollectResult{
+		Source:          collector.Source(),
+		Devices:         validDevices,
+		Samples:         normalized,
+		ReceivedAt:      r.clock.Now().UTC(),
+		DiscoveryFailed: discoveryErr != nil,
+		PollFailed:      pollErr != nil,
+		Degraded:        degraded,
+		Detail:          collectionDetail(discoveryErr, pollErr, degraded),
+	}
+	if reporter, ok := collector.(CapabilityReporter); ok {
+		result.Capabilities = reporter.Capabilities()
+	}
+
+	r.publishMu.Lock()
+	snapshot := r.store.Publish(result)
+	r.broker.Publish(snapshot)
+	r.publishMu.Unlock()
+
+	err := errors.Join(discoveryErr, pollErr, errors.Join(sampleErrors...))
+	if err != nil || degraded {
+		r.logger.Warn("telemetry collection degraded",
+			"collector", collector.Source().ID,
+			"synthetic", collector.Source().Type == model.SourceTypeSynthetic,
+			"error", err,
+		)
+	}
+	return err
+}
+
+func timeoutFor(collector Collector, discovery bool) time.Duration {
+	if timed, ok := collector.(TimeoutCollector); ok {
+		candidate := timed.PollTimeout()
+		if discovery {
+			candidate = timed.DiscoveryTimeout()
+		}
+		if candidate > 0 {
+			return candidate
+		}
+	}
+	return collector.Interval()
+}
+
+func (r *Runner) normalize(collector Collector, devices []model.Device, samples []model.Sample) ([]model.Device, []model.Sample, []error) {
 	validDevices := make([]model.Device, 0, len(devices))
 	var sampleErrors []error
 	for _, device := range devices {
@@ -127,30 +190,32 @@ func (r *Runner) Collect(ctx context.Context, collector Collector) error {
 		}
 		normalized = append(normalized, sample)
 	}
-	result := CollectResult{
-		Source:          collector.Source(),
-		Devices:         validDevices,
-		Samples:         normalized,
-		ReceivedAt:      r.clock.Now().UTC(),
-		DiscoveryFailed: discoveryErr != nil,
-		PollFailed:      pollErr != nil,
-		Degraded:        len(sampleErrors) > 0,
-	}
+	return validDevices, normalized, sampleErrors
+}
 
-	r.publishMu.Lock()
-	snapshot := r.store.Publish(result)
-	r.broker.Publish(snapshot)
-	r.publishMu.Unlock()
-
-	err := errors.Join(discoveryErr, pollErr, errors.Join(sampleErrors...))
-	if err != nil {
-		r.logger.Warn("telemetry collection degraded",
-			"collector", collector.Source().ID,
-			"synthetic", collector.Source().Type == model.SourceTypeSynthetic,
-			"error", err,
-		)
+func hasUnavailableSamples(samples []model.Sample) bool {
+	for _, sample := range samples {
+		switch sample.Metric.Status {
+		case model.MetricMissing, model.MetricInvalid, model.MetricStale:
+			return true
+		}
 	}
-	return err
+	return false
+}
+
+func collectionDetail(discoveryErr, pollErr error, degraded bool) string {
+	switch {
+	case discoveryErr != nil && pollErr != nil:
+		return "discovery and polling failed"
+	case discoveryErr != nil:
+		return "discovery failed"
+	case pollErr != nil:
+		return "polling failed"
+	case degraded:
+		return "partial telemetry unavailable"
+	default:
+		return ""
+	}
 }
 
 // Close cancels collection, waits for goroutines, and closes all collectors.

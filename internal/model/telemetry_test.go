@@ -48,6 +48,8 @@ func TestChannelUnitsAndPowerScopes(t *testing.T) {
 		{name: "combined aggregate scope", channel: Channel{ID: "d:p", DeviceID: "d", SourceID: "s", Metric: MetricPower, Unit: UnitWatts, PowerScope: PowerScopeGPUBoardCombined}},
 		{name: "unknown scope", channel: Channel{ID: "d:p", DeviceID: "d", SourceID: "s", Metric: MetricPower, Unit: UnitWatts, PowerScope: PowerScope("other")}, wantErr: true},
 		{name: "PSU DC", channel: Channel{ID: "d:p", DeviceID: "d", SourceID: "s", Metric: MetricPower, Unit: UnitWatts, PowerScope: PowerScopePSUDCOutput}},
+		{name: "GPU power limit", channel: Channel{ID: "d:pl", DeviceID: "d", SourceID: "s", Metric: MetricPowerLimit, Unit: UnitWatts, PowerScope: PowerScopeGPUBoard}},
+		{name: "power limit without scope", channel: Channel{ID: "d:pl", DeviceID: "d", SourceID: "s", Metric: MetricPowerLimit, Unit: UnitWatts}, wantErr: true},
 		{name: "estimated AC", channel: Channel{ID: "d:p", DeviceID: "d", SourceID: "s", Metric: MetricPower, Unit: UnitWatts, PowerScope: PowerScopePSUACInputEstimated}},
 		{name: "measured AC", channel: Channel{ID: "d:p", DeviceID: "d", SourceID: "s", Metric: MetricPower, Unit: UnitWatts, PowerScope: PowerScopeSystemACMeasured}},
 		{name: "utilization", channel: Channel{ID: "d:u", DeviceID: "d", SourceID: "s", Metric: MetricUtilization, Unit: UnitPercent}},

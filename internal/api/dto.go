@@ -17,11 +17,19 @@ type sourceDTO struct {
 	Synthetic bool   `json:"synthetic"`
 }
 
+type capabilityDTO struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
+}
+
 type sourceStateDTO struct {
-	Source        sourceDTO  `json:"source"`
-	Status        string     `json:"status"`
-	LastAttemptAt *time.Time `json:"last_attempt_at,omitempty"`
-	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
+	Source        sourceDTO       `json:"source"`
+	Status        string          `json:"status"`
+	LastAttemptAt *time.Time      `json:"last_attempt_at,omitempty"`
+	LastSuccessAt *time.Time      `json:"last_success_at,omitempty"`
+	Capabilities  []capabilityDTO `json:"capabilities,omitempty"`
+	Detail        string          `json:"detail,omitempty"`
 }
 
 type channelDTO struct {
@@ -34,23 +42,28 @@ type channelDTO struct {
 }
 
 type deviceDTO struct {
-	ID         string       `json:"id"`
-	SourceID   string       `json:"source_id"`
-	Kind       string       `json:"kind"`
-	Name       string       `json:"name"`
-	Serial     string       `json:"serial,omitempty"`
-	PCIAddress string       `json:"pci_address,omitempty"`
-	Presence   string       `json:"presence"`
-	Channels   []channelDTO `json:"channels"`
+	ID              string         `json:"id"`
+	SourceID        string         `json:"source_id"`
+	Kind            string         `json:"kind"`
+	Name            string         `json:"name"`
+	Serial          string         `json:"serial,omitempty"`
+	PCIAddress      string         `json:"pci_address,omitempty"`
+	Presence        string         `json:"presence"`
+	IdentityQuality string         `json:"identity_quality,omitempty"`
+	IdentityReason  string         `json:"identity_reason,omitempty"`
+	Metadata        map[string]any `json:"metadata,omitempty"`
+	Channels        []channelDTO   `json:"channels"`
 }
 
 type metricDTO struct {
-	Value      *float64 `json:"value"`
-	Unit       string   `json:"unit"`
-	PowerScope string   `json:"power_scope,omitempty"`
-	Status     string   `json:"status"`
-	Nature     string   `json:"nature"`
-	Detail     string   `json:"detail,omitempty"`
+	Value        *float64 `json:"value"`
+	Unit         string   `json:"unit"`
+	PowerScope   string   `json:"power_scope,omitempty"`
+	Status       string   `json:"status"`
+	Nature       string   `json:"nature"`
+	Detail       string   `json:"detail,omitempty"`
+	CounterEpoch string   `json:"counter_epoch,omitempty"`
+	CounterReset bool     `json:"counter_reset,omitempty"`
 }
 
 type sampleDTO struct {
@@ -118,11 +131,19 @@ func makeSource(source model.Source) sourceDTO {
 }
 
 func makeSourceState(state model.SourceState) sourceStateDTO {
+	capabilities := make([]capabilityDTO, 0, len(state.Capabilities))
+	for _, capability := range state.Capabilities {
+		capabilities = append(capabilities, capabilityDTO{
+			ID: capability.ID, Status: string(capability.Status), Detail: capability.Detail,
+		})
+	}
 	return sourceStateDTO{
 		Source:        makeSource(state.Source),
 		Status:        string(state.Status),
 		LastAttemptAt: state.LastAttemptAt,
 		LastSuccessAt: state.LastSuccessAt,
+		Capabilities:  capabilities,
+		Detail:        state.Detail,
 	}
 }
 
@@ -143,14 +164,17 @@ func makeDevice(device model.Device) deviceDTO {
 		channels = append(channels, makeChannel(channel))
 	}
 	return deviceDTO{
-		ID:         device.ID,
-		SourceID:   device.SourceID,
-		Kind:       device.Kind,
-		Name:       device.Name,
-		Serial:     device.Serial,
-		PCIAddress: device.PCIAddress,
-		Presence:   string(device.Presence),
-		Channels:   channels,
+		ID:              device.ID,
+		SourceID:        device.SourceID,
+		Kind:            device.Kind,
+		Name:            device.Name,
+		Serial:          device.Serial,
+		PCIAddress:      device.PCIAddress,
+		Presence:        string(device.Presence),
+		IdentityQuality: string(device.IdentityQuality),
+		IdentityReason:  device.IdentityReason,
+		Metadata:        device.Metadata,
+		Channels:        channels,
 	}
 }
 
@@ -176,12 +200,14 @@ func makeMetric(metric model.Metric) metricDTO {
 		}
 	}
 	return metricDTO{
-		Value:      value,
-		Unit:       string(metric.Unit),
-		PowerScope: string(metric.PowerScope),
-		Status:     string(status),
-		Nature:     string(metric.Nature),
-		Detail:     metric.Detail,
+		Value:        value,
+		Unit:         string(metric.Unit),
+		PowerScope:   string(metric.PowerScope),
+		Status:       string(status),
+		Nature:       string(metric.Nature),
+		Detail:       metric.Detail,
+		CounterEpoch: metric.CounterEpoch,
+		CounterReset: metric.CounterReset,
 	}
 }
 

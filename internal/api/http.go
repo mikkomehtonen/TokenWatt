@@ -1,4 +1,4 @@
-// Package api exposes the versioned Milestone 1 HTTP and SSE API.
+// Package api exposes the versioned HTTP and SSE API.
 package api
 
 import (

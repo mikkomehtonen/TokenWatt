@@ -17,6 +17,8 @@ type SourceType string
 
 const (
 	SourceTypeSynthetic SourceType = "synthetic"
+	SourceTypeNVML      SourceType = "nvml"
+	SourceTypeHWMon     SourceType = "hwmon"
 )
 
 // Source identifies a telemetry producer independently of any one device.
@@ -46,17 +48,32 @@ const (
 	PresenceUnknown Presence = "unknown"
 )
 
+// IdentityQuality describes whether ID can be treated as a permanent device
+// identity. Degraded identities are never silently joined to a later device.
+type IdentityQuality string
+
+const (
+	IdentityStable   IdentityQuality = "stable"
+	IdentityDegraded IdentityQuality = "degraded"
+	IdentityUnknown  IdentityQuality = "unknown"
+)
+
 // Device is a discovered physical or synthetic entity. PCI addresses and
 // indices are metadata only; ID is the stable identity used by TokenWatt.
+// Metadata contains source-neutral, JSON-serializable hardware properties such
+// as driver version, architecture, current index, and topology capabilities.
 type Device struct {
-	ID         string    `json:"id"`
-	SourceID   string    `json:"source_id"`
-	Kind       string    `json:"kind"`
-	Name       string    `json:"name"`
-	Serial     string    `json:"serial,omitempty"`
-	PCIAddress string    `json:"pci_address,omitempty"`
-	Presence   Presence  `json:"presence"`
-	Channels   []Channel `json:"channels"`
+	ID              string          `json:"id"`
+	SourceID        string          `json:"source_id"`
+	Kind            string          `json:"kind"`
+	Name            string          `json:"name"`
+	Serial          string          `json:"serial,omitempty"`
+	PCIAddress      string          `json:"pci_address,omitempty"`
+	Presence        Presence        `json:"presence"`
+	IdentityQuality IdentityQuality `json:"identity_quality,omitempty"`
+	IdentityReason  string          `json:"identity_reason,omitempty"`
+	Metadata        map[string]any  `json:"metadata,omitempty"`
+	Channels        []Channel       `json:"channels"`
 }
 
 // Validate checks a device and all of its channel identities.
@@ -68,6 +85,11 @@ func (d Device) Validate() error {
 	case PresencePresent, PresenceMissing, PresenceUnknown:
 	default:
 		return fmt.Errorf("invalid device presence %q", d.Presence)
+	}
+	switch d.IdentityQuality {
+	case "", IdentityStable, IdentityDegraded, IdentityUnknown:
+	default:
+		return fmt.Errorf("invalid device identity quality %q", d.IdentityQuality)
 	}
 	for _, channel := range d.Channels {
 		if err := channel.Validate(d.ID, d.SourceID); err != nil {
@@ -81,10 +103,22 @@ func (d Device) Validate() error {
 type MetricKind string
 
 const (
-	MetricPower       MetricKind = "power"
-	MetricUtilization MetricKind = "utilization"
-	MetricTemperature MetricKind = "temperature"
-	MetricMemory      MetricKind = "memory"
+	MetricPower              MetricKind = "power"
+	MetricUtilization        MetricKind = "utilization"
+	MetricTemperature        MetricKind = "temperature"
+	MetricMemory             MetricKind = "memory" // legacy synthetic metric
+	MetricMemoryUsed         MetricKind = "memory_used"
+	MetricMemoryTotal        MetricKind = "memory_total"
+	MetricMemoryUtilization  MetricKind = "memory_utilization"
+	MetricInputVoltage       MetricKind = "input_voltage"
+	MetricOutputVoltage      MetricKind = "output_voltage"
+	MetricCurrent            MetricKind = "current"
+	MetricClock              MetricKind = "clock"
+	MetricFanSpeed           MetricKind = "fan_speed"
+	MetricEnergy             MetricKind = "energy"
+	MetricPowerLimit         MetricKind = "power_limit"
+	MetricPCIELinkGeneration MetricKind = "pcie_link_generation"
+	MetricPCIELinkWidth      MetricKind = "pcie_link_width"
 )
 
 // Unit is an explicit unit of measure. It is never inferred from a display name.
@@ -95,6 +129,12 @@ const (
 	UnitPercent   Unit = "%"
 	UnitCelsius   Unit = "C"
 	UnitMebibytes Unit = "MiB"
+	UnitVolts     Unit = "V"
+	UnitAmperes   Unit = "A"
+	UnitMegahertz Unit = "MHz"
+	UnitRPM       Unit = "RPM"
+	UnitWattHours Unit = "Wh"
+	UnitCount     Unit = "count"
 )
 
 // PowerScope identifies the physical boundary of a power measurement.
@@ -106,6 +146,7 @@ const (
 	PowerScopeGPUBoard            PowerScope = "gpu_board"
 	PowerScopeGPUBoardCombined    PowerScope = "gpu_board_combined"
 	PowerScopePSUDCOutput         PowerScope = "psu_dc_output"
+	PowerScopePSURailOutput       PowerScope = "psu_rail_output"
 	PowerScopePSUACInputEstimated PowerScope = "psu_ac_input_estimated"
 	PowerScopeSystemACMeasured    PowerScope = "system_ac_measured"
 )
@@ -132,29 +173,56 @@ func (c Channel) Validate(deviceID, sourceID string) error {
 	if err != nil {
 		return err
 	}
+	// Fan speed is reported by NVML as a percentage and by hwmon as RPM.
+	// The channel unit, rather than the vendor, determines which is used.
+	if c.Metric == MetricFanSpeed && c.Unit == UnitRPM {
+		expectedUnit = UnitRPM
+	}
 	if c.Unit != expectedUnit {
 		return fmt.Errorf("channel %q has unit %q, expected %q", c.ID, c.Unit, expectedUnit)
 	}
-	if c.Metric == MetricPower {
+	return c.validatePowerScope()
+}
+
+func (c Channel) validatePowerScope() error {
+	switch c.Metric {
+	case MetricPower, MetricEnergy, MetricPowerLimit:
 		if !validPowerScope(c.PowerScope) {
 			return fmt.Errorf("channel %q has invalid physical power scope %q", c.ID, c.PowerScope)
 		}
-	} else if c.PowerScope != "" {
-		return fmt.Errorf("non-power channel %q must not have a power scope", c.ID)
+	default:
+		if c.PowerScope != "" {
+			return fmt.Errorf("non-power channel %q must not have a power scope", c.ID)
+		}
 	}
 	return nil
 }
 
 func unitForMetric(metric MetricKind) (Unit, error) {
 	switch metric {
-	case MetricPower:
+	case MetricPower, MetricPowerLimit:
 		return UnitWatts, nil
-	case MetricUtilization:
+	case MetricUtilization, MetricMemoryUtilization, MetricFanSpeed:
+		// Fan speed has a unit-specific channel definition. The common percent
+		// unit is retained here for NVML's fan-speed query; PSU fans use RPM.
+		if metric == MetricFanSpeed {
+			return UnitPercent, nil
+		}
 		return UnitPercent, nil
 	case MetricTemperature:
 		return UnitCelsius, nil
-	case MetricMemory:
+	case MetricMemory, MetricMemoryUsed, MetricMemoryTotal:
 		return UnitMebibytes, nil
+	case MetricInputVoltage, MetricOutputVoltage:
+		return UnitVolts, nil
+	case MetricCurrent:
+		return UnitAmperes, nil
+	case MetricClock:
+		return UnitMegahertz, nil
+	case MetricEnergy:
+		return UnitWattHours, nil
+	case MetricPCIELinkGeneration, MetricPCIELinkWidth:
+		return UnitCount, nil
 	default:
 		return "", fmt.Errorf("unsupported metric kind %q", metric)
 	}
@@ -162,7 +230,7 @@ func unitForMetric(metric MetricKind) (Unit, error) {
 
 func validPowerScope(scope PowerScope) bool {
 	switch scope {
-	case PowerScopeGPUBoard, PowerScopeGPUBoardCombined, PowerScopePSUDCOutput, PowerScopePSUACInputEstimated, PowerScopeSystemACMeasured:
+	case PowerScopeGPUBoard, PowerScopeGPUBoardCombined, PowerScopePSUDCOutput, PowerScopePSURailOutput, PowerScopePSUACInputEstimated, PowerScopeSystemACMeasured:
 		return true
 	default:
 		return false
@@ -194,16 +262,21 @@ const (
 // Metric is one normalized value. Value is nil for missing, unsupported, and
 // invalid states; unavailable values are never represented as numeric zero.
 type Metric struct {
-	Value      *float64          `json:"value"`
-	Unit       Unit              `json:"unit"`
-	PowerScope PowerScope        `json:"power_scope,omitempty"`
-	Status     MetricStatus      `json:"status"`
-	Nature     MeasurementNature `json:"nature"`
-	Detail     string            `json:"detail,omitempty"`
+	Value        *float64          `json:"value"`
+	Unit         Unit              `json:"unit"`
+	PowerScope   PowerScope        `json:"power_scope,omitempty"`
+	Status       MetricStatus      `json:"status"`
+	Nature       MeasurementNature `json:"nature"`
+	Detail       string            `json:"detail,omitempty"`
+	CounterEpoch string            `json:"counter_epoch,omitempty"`
+	CounterReset bool              `json:"counter_reset,omitempty"`
 }
 
 // Validate checks value quality, units, scope, and numeric sanity.
 func (m Metric) Validate(channel Channel) error {
+	if (m.CounterEpoch != "" || m.CounterReset) && channel.Metric != MetricEnergy {
+		return errors.New("counter metadata is only valid for energy channels")
+	}
 	if m.Unit != channel.Unit || m.PowerScope != channel.PowerScope {
 		return errors.New("metric unit or power scope does not match its channel")
 	}
@@ -259,13 +332,15 @@ func validateMetricValue(value float64, kind MetricKind) error {
 		return errors.New("metric value must be finite")
 	}
 	switch kind {
-	case MetricPower, MetricMemory:
+	case MetricPower, MetricMemory, MetricMemoryUsed, MetricMemoryTotal, MetricEnergy,
+		MetricPowerLimit, MetricInputVoltage, MetricOutputVoltage, MetricCurrent,
+		MetricClock, MetricFanSpeed, MetricPCIELinkGeneration, MetricPCIELinkWidth:
 		if value < 0 {
-			return errors.New("power and memory values cannot be negative")
+			return fmt.Errorf("%s values cannot be negative", kind)
 		}
-	case MetricUtilization:
+	case MetricUtilization, MetricMemoryUtilization:
 		if value < 0 || value > 100 {
-			return errors.New("utilization must be between 0 and 100 percent")
+			return fmt.Errorf("%s must be between 0 and 100 percent", kind)
 		}
 	case MetricTemperature:
 		if value < -273.15 {
@@ -332,6 +407,24 @@ const (
 	SourceUnavailable SourceStatus = "unavailable"
 )
 
+// CapabilityStatus describes a source capability without exposing internal
+// implementation errors to API clients.
+type CapabilityStatus string
+
+const (
+	CapabilityAvailable   CapabilityStatus = "available"
+	CapabilityUnavailable CapabilityStatus = "unavailable"
+	CapabilityDegraded    CapabilityStatus = "degraded"
+	CapabilityUnknown     CapabilityStatus = "unknown"
+)
+
+// Capability is a source-neutral hardware or collection capability.
+type Capability struct {
+	ID     string           `json:"id"`
+	Status CapabilityStatus `json:"status"`
+	Detail string           `json:"detail,omitempty"`
+}
+
 // SourceState is safe to project to API clients. Internal error details are
 // deliberately kept out of this type and are logged only by the application.
 type SourceState struct {
@@ -339,4 +432,6 @@ type SourceState struct {
 	Status        SourceStatus `json:"status"`
 	LastAttemptAt *time.Time   `json:"last_attempt_at,omitempty"`
 	LastSuccessAt *time.Time   `json:"last_success_at,omitempty"`
+	Capabilities  []Capability `json:"capabilities,omitempty"`
+	Detail        string       `json:"detail,omitempty"`
 }

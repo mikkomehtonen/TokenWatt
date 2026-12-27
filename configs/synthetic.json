@@ -27,6 +27,12 @@
           "action": "restore_gpus"
         }
       ]
+    },
+    "nvml": {
+      "enabled": false
+    },
+    "hwmon": {
+      "enabled": false
     }
   }
 }
