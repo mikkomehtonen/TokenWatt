@@ -20,9 +20,13 @@ Not implemented (Milestone 2 and later): real NVML/hwmon collectors, Basalt or o
 
 ## Prerequisites
 
-- Go 1.24 or newer.
+- Go 1.26.12 or newer.
+- GNU Make, curl, and a POSIX-compatible shell for the development targets.
+- A C compiler such as GCC or Clang when using the race detector with CGO enabled.
 - No NVIDIA hardware, NVIDIA driver, Corsair PSU, or inference engine is needed for the default tests or synthetic run.
 - The synthetic server binds to loopback only. Basalt, when used in a future adapter, is separate and uses `http://127.0.0.1:1234`; TokenWatt uses port 8080 in the example.
+
+The initial development-tool installation and vulnerability checks require an internet connection. Pinned tools are installed in the ignored `.bin/` directory without adding dependencies to the application module.
 
 ## Build and run
 
@@ -61,11 +65,17 @@ Stop the process with Ctrl-C or SIGTERM for graceful shutdown.
 ## Tests and validation
 
 ```sh
-gofmt -w cmd internal
-go test ./...
-go test -race ./...
-go vet ./...
-go build ./cmd/tokenwatt
+make setup       # Install pinned tools and enable the pre-commit hook.
+make fmt         # Format Go code and organize imports.
+make check-fast  # Formatting, lint, vet, and race-enabled tests.
+make check       # The full local and CI gate, including vulnerability checks.
+make coverage    # Write coverage/coverage.out and print per-function coverage.
 ```
+
+Run `make help` for all commands. `make test` uses the race detector, randomized test order, and disables test-result caching. `make tidy-check` verifies that module files are up to date, while `make verify` checks downloaded module integrity. `make build` writes `bin/tokenwatt`.
+
+The lint configuration enables staticcheck, errcheck, errorlint, govet, ineffassign, misspell, unused, and complexity/function-size checks. It also checks test code. Tool versions are pinned in `Makefile`; after changing a version, run `make tools` and then `make check`.
+
+`make setup` or `make hooks` sets the repository's local `core.hooksPath` to `.githooks/`. The pre-commit hook runs `make check-fast` against a temporary copy of the staged content, so unstaged and untracked files do not affect the result. GitHub Actions runs the full `make check` gate on pushes and pull requests, and Dependabot proposes weekly Go module and GitHub Actions updates.
 
 The tests use synthetic data and injected/manual clocks; they do not require physical hardware or real-time sleeps. See `docs/architecture.md` for the approved architecture, measurement-correctness rules, retention policy, open hardware/API verification items, and later roadmap.

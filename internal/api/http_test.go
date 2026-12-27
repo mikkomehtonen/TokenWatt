@@ -98,7 +98,11 @@ func TestSSEInitialSnapshotFramesAndDisconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	t.Cleanup(func() {
+		if err := response.Body.Close(); err != nil {
+			t.Errorf("close SSE response body: %v", err)
+		}
+	})
 	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("SSE response = %d %s", response.StatusCode, response.Header.Get("Content-Type"))
 	}
@@ -116,7 +120,6 @@ func TestSSEInitialSnapshotFramesAndDisconnect(t *testing.T) {
 		t.Fatalf("subsequent SSE event = %s %s", event, data)
 	}
 	cancel()
-	response.Body.Close()
 }
 
 func newTestHandler(t *testing.T, script []config.ScriptEvent) (*Handler, *clock.Manual, *telemetry.Runner, *simulate.Collector) {

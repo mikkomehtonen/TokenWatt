@@ -53,7 +53,7 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 
 // MarshalJSON encodes a duration string.
 func (d Duration) MarshalJSON() ([]byte, error) {
-	return json.Marshal(d.Duration.String())
+	return json.Marshal(d.String())
 }
 
 // ScriptEvent changes synthetic telemetry at a zero-based collection tick.
@@ -115,34 +115,51 @@ func (c Config) Validate() error {
 	if err := validateListen(c.Listen); err != nil {
 		return err
 	}
-	synthetic := c.Collectors.Synthetic
+	if err := validateSynthetic(c.Collectors.Synthetic); err != nil {
+		return err
+	}
+	return validateScript(c.Collectors.Synthetic.Script)
+}
+
+func validateSynthetic(synthetic Synthetic) error {
 	if synthetic.Interval.Duration <= 0 {
 		return errors.New("collectors.synthetic.interval must be greater than zero")
 	}
 	if synthetic.GPUCount < 0 {
 		return errors.New("collectors.synthetic.gpu_count cannot be negative")
 	}
+	return nil
+}
+
+func validateScript(script []ScriptEvent) error {
 	var previousAt uint64
-	for i, event := range synthetic.Script {
+	for i, event := range script {
 		if i > 0 && event.At <= previousAt {
 			return fmt.Errorf("collectors.synthetic.script[%d].at must be greater than the previous event", i)
 		}
-		previousAt = event.At
-		switch event.Action {
-		case "metric_status":
-			if !validMetric(event.Metric) {
-				return fmt.Errorf("collectors.synthetic.script[%d].metric is invalid", i)
-			}
-			if !validStatus(event.Status) {
-				return fmt.Errorf("collectors.synthetic.script[%d].status is invalid", i)
-			}
-		case "remove_last_gpu", "restore_gpus":
-			if event.Metric != "" || event.Status != "" {
-				return fmt.Errorf("collectors.synthetic.script[%d] does not accept metric or status", i)
-			}
-		default:
-			return fmt.Errorf("collectors.synthetic.script[%d].action %q is invalid", i, event.Action)
+		if err := validateScriptEvent(event, i); err != nil {
+			return err
 		}
+		previousAt = event.At
+	}
+	return nil
+}
+
+func validateScriptEvent(event ScriptEvent, index int) error {
+	switch event.Action {
+	case "metric_status":
+		if !validMetric(event.Metric) {
+			return fmt.Errorf("collectors.synthetic.script[%d].metric is invalid", index)
+		}
+		if !validStatus(event.Status) {
+			return fmt.Errorf("collectors.synthetic.script[%d].status is invalid", index)
+		}
+	case "remove_last_gpu", "restore_gpus":
+		if event.Metric != "" || event.Status != "" {
+			return fmt.Errorf("collectors.synthetic.script[%d] does not accept metric or status", index)
+		}
+	default:
+		return fmt.Errorf("collectors.synthetic.script[%d].action %q is invalid", index, event.Action)
 	}
 	return nil
 }

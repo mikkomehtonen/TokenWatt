@@ -93,52 +93,92 @@ func (s *Store) Publish(result CollectResult) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	now := result.ReceivedAt.UTC()
-	if now.IsZero() {
-		now = s.historyNow
-	}
-	if !now.IsZero() && (s.updatedAt == nil || now.After(*s.updatedAt)) {
-		updated := now
-		s.updatedAt = &updated
-	}
-
-	degraded := result.Degraded
-	if !result.DiscoveryFailed {
-		seen := make(map[string]struct{}, len(result.Devices))
-		for _, device := range result.Devices {
-			device.Presence = model.PresencePresent
-			if err := device.Validate(); err != nil {
-				degraded = true
-				continue
-			}
-			key := deviceKey(device.SourceID, device.ID)
-			s.devices[key] = cloneDevice(device)
-			seen[key] = struct{}{}
-		}
-		for key, device := range s.devices {
-			if device.SourceID != result.Source.ID {
-				continue
-			}
-			if _, ok := seen[key]; !ok {
-				device.Presence = model.PresenceMissing
-				s.devices[key] = device
-			}
-		}
-	} else {
-		for key, device := range s.devices {
-			if device.SourceID == result.Source.ID {
-				device.Presence = model.PresenceUnknown
-				s.devices[key] = device
-			}
-		}
-	}
-
+	now := s.collectionTime(result.ReceivedAt)
+	s.updateUpdatedAt(now)
+	degraded := s.applyDevices(result)
 	for _, sample := range result.Samples {
 		key := sampleKey(sample.Source.ID, sample.Channel.ID)
 		s.latest[key] = cloneSample(sample)
 		s.pushHistory(sample)
 	}
+	s.updateSourceState(result, now, degraded)
+	if !result.DiscoveryFailed {
+		s.markMissingDeviceSamples(result.Source.ID)
+	}
+	if result.DiscoveryFailed || result.PollFailed {
+		s.markStaleSamples(result.Source.ID)
+	}
+	s.updateHistoryTime(now)
+	s.pruneHistoryLocked()
+	s.revision++
+	return s.snapshotLocked()
+}
 
+func (s *Store) collectionTime(receivedAt time.Time) time.Time {
+	now := receivedAt.UTC()
+	if now.IsZero() {
+		return s.historyNow
+	}
+	return now
+}
+
+func (s *Store) updateUpdatedAt(now time.Time) {
+	if now.IsZero() || (s.updatedAt != nil && !now.After(*s.updatedAt)) {
+		return
+	}
+	updated := now
+	s.updatedAt = &updated
+}
+
+func (s *Store) applyDevices(result CollectResult) bool {
+	if result.DiscoveryFailed {
+		s.markDevicesUnknown(result.Source.ID)
+		return result.Degraded
+	}
+	return s.applyDiscoveredDevices(result)
+}
+
+func (s *Store) applyDiscoveredDevices(result CollectResult) bool {
+	degraded := result.Degraded
+	seen := make(map[string]struct{}, len(result.Devices))
+	for _, device := range result.Devices {
+		if !s.recordDiscoveredDevice(device, seen) {
+			degraded = true
+		}
+	}
+	for key, device := range s.devices {
+		if device.SourceID != result.Source.ID {
+			continue
+		}
+		if _, ok := seen[key]; !ok {
+			device.Presence = model.PresenceMissing
+			s.devices[key] = device
+		}
+	}
+	return degraded
+}
+
+func (s *Store) recordDiscoveredDevice(device model.Device, seen map[string]struct{}) bool {
+	device.Presence = model.PresencePresent
+	if err := device.Validate(); err != nil {
+		return false
+	}
+	key := deviceKey(device.SourceID, device.ID)
+	s.devices[key] = cloneDevice(device)
+	seen[key] = struct{}{}
+	return true
+}
+
+func (s *Store) markDevicesUnknown(sourceID string) {
+	for key, device := range s.devices {
+		if device.SourceID == sourceID {
+			device.Presence = model.PresenceUnknown
+			s.devices[key] = device
+		}
+	}
+}
+
+func (s *Store) updateSourceState(result CollectResult, now time.Time, degraded bool) {
 	status := model.SourceOK
 	switch {
 	case result.PollFailed:
@@ -157,41 +197,45 @@ func (s *Store) Publish(result CollectResult) Snapshot {
 		}
 	}
 	s.sources[result.Source.ID] = state
+}
 
-	if !result.DiscoveryFailed {
-		for _, device := range s.devices {
-			if device.SourceID != result.Source.ID || device.Presence != model.PresenceMissing {
-				continue
-			}
-			for key, sample := range s.latest {
-				if sample.Source.ID != result.Source.ID || sample.DeviceID != device.ID {
-					continue
-				}
-				sample.Metric.Status = model.MetricMissing
-				sample.Metric.Value = nil
-				sample.Metric.Detail = "device missing"
-				s.latest[key] = sample
-			}
+func (s *Store) markMissingDeviceSamples(sourceID string) {
+	missingDevices := make(map[string]struct{})
+	for _, device := range s.devices {
+		if device.SourceID == sourceID && device.Presence == model.PresenceMissing {
+			missingDevices[device.ID] = struct{}{}
 		}
 	}
-	if result.DiscoveryFailed || result.PollFailed {
-		for key, sample := range s.latest {
-			if sample.Source.ID != result.Source.ID {
-				continue
-			}
-			if sample.Metric.Status == model.MetricValid {
-				sample.Metric.Status = model.MetricStale
-			}
-			s.latest[key] = sample
+	for key, sample := range s.latest {
+		if sample.Source.ID != sourceID {
+			continue
 		}
+		if _, missing := missingDevices[sample.DeviceID]; !missing {
+			continue
+		}
+		sample.Metric.Status = model.MetricMissing
+		sample.Metric.Value = nil
+		sample.Metric.Detail = "device missing"
+		s.latest[key] = sample
 	}
+}
 
+func (s *Store) markStaleSamples(sourceID string) {
+	for key, sample := range s.latest {
+		if sample.Source.ID != sourceID {
+			continue
+		}
+		if sample.Metric.Status == model.MetricValid {
+			sample.Metric.Status = model.MetricStale
+		}
+		s.latest[key] = sample
+	}
+}
+
+func (s *Store) updateHistoryTime(now time.Time) {
 	if !now.IsZero() && (s.historyNow.IsZero() || now.After(s.historyNow)) {
 		s.historyNow = now
 	}
-	s.pruneHistoryLocked()
-	s.revision++
-	return s.snapshotLocked()
 }
 
 // Snapshot returns a deep, deterministically ordered copy of live state.

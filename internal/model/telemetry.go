@@ -207,36 +207,65 @@ func (m Metric) Validate(channel Channel) error {
 	if m.Unit != channel.Unit || m.PowerScope != channel.PowerScope {
 		return errors.New("metric unit or power scope does not match its channel")
 	}
+	if err := m.validateStatus(); err != nil {
+		return err
+	}
+	if err := m.validateNature(); err != nil {
+		return err
+	}
+	if err := m.validateValuePresence(); err != nil {
+		return err
+	}
+	if m.Value != nil {
+		return validateMetricValue(*m.Value, channel.Metric)
+	}
+	return nil
+}
+
+func (m Metric) validateStatus() error {
 	switch m.Status {
 	case MetricValid, MetricStale, MetricMissing, MetricUnsupported, MetricInvalid:
+		return nil
 	default:
 		return fmt.Errorf("invalid metric status %q", m.Status)
 	}
+}
+
+func (m Metric) validateNature() error {
 	switch m.Nature {
 	case NatureMeasured, NatureEstimated, NatureInterpolated, NatureSimulated:
+		return nil
 	default:
 		return fmt.Errorf("invalid measurement nature %q", m.Nature)
 	}
-	if m.Status == MetricValid && m.Value == nil {
-		return errors.New("valid metric must have a value")
-	}
-	if (m.Status == MetricMissing || m.Status == MetricUnsupported || m.Status == MetricInvalid) && m.Value != nil {
-		return errors.New("unavailable metric must have a nil value")
-	}
-	if m.Value != nil {
-		value := *m.Value
-		if math.IsNaN(value) || math.IsInf(value, 0) {
-			return errors.New("metric value must be finite")
+}
+
+func (m Metric) validateValuePresence() error {
+	switch m.Status {
+	case MetricValid:
+		if m.Value == nil {
+			return errors.New("valid metric must have a value")
 		}
-		switch channel.Metric {
-		case MetricPower, MetricMemory:
-			if value < 0 {
-				return errors.New("power and memory values cannot be negative")
-			}
-		case MetricUtilization:
-			if value < 0 || value > 100 {
-				return errors.New("utilization must be between 0 and 100 percent")
-			}
+	case MetricMissing, MetricUnsupported, MetricInvalid:
+		if m.Value != nil {
+			return errors.New("unavailable metric must have a nil value")
+		}
+	}
+	return nil
+}
+
+func validateMetricValue(value float64, kind MetricKind) error {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return errors.New("metric value must be finite")
+	}
+	switch kind {
+	case MetricPower, MetricMemory:
+		if value < 0 {
+			return errors.New("power and memory values cannot be negative")
+		}
+	case MetricUtilization:
+		if value < 0 || value > 100 {
+			return errors.New("utilization must be between 0 and 100 percent")
 		}
 	}
 	return nil

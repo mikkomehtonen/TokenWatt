@@ -111,48 +111,57 @@ func (c *Collector) Poll(ctx context.Context) ([]model.Sample, error) {
 	sequence := c.sequence
 	samples := make([]model.Sample, 0, len(c.present)*len(metricDefinitions))
 	for i := range c.present {
-		if !c.present[i] {
-			continue
-		}
-		device := c.deviceLocked(i)
-		for _, definition := range metricDefinitions {
-			channel := channelFor(device, definition.kind, definition.unit, definition.scope)
-			status := c.statuses[definition.kind]
-			if status == "" {
-				status = model.MetricValid
-			}
-			var value *float64
-			if status == model.MetricValid || status == model.MetricStale {
-				generated := deterministicValue(definition.kind, i, c.tick)
-				value = &generated
-			}
-			detail := ""
-			if status != model.MetricValid {
-				detail = "scripted " + string(status)
-			}
-			samples = append(samples, model.Sample{
-				SchemaVersion: model.SchemaVersion,
-				Source:        c.source,
-				DeviceID:      device.ID,
-				Channel:       channel,
-				ObservedAt:    now,
-				ReceivedAt:    now,
-				Sequence:      sequence,
-				Epoch:         c.epochs[i],
-				Metric: model.Metric{
-					Value:      value,
-					Unit:       definition.unit,
-					PowerScope: definition.scope,
-					Status:     status,
-					Nature:     model.NatureSimulated,
-					Detail:     detail,
-				},
-			})
+		if c.present[i] {
+			device := c.deviceLocked(i)
+			samples = append(samples, c.samplesForDevice(device, i, now, sequence)...)
 		}
 	}
 	c.tick++
 	c.hasPrepared = false
 	return samples, nil
+}
+
+func (c *Collector) samplesForDevice(device model.Device, index int, now time.Time, sequence uint64) []model.Sample {
+	samples := make([]model.Sample, 0, len(metricDefinitions))
+	for _, definition := range metricDefinitions {
+		sample := c.sampleForMetric(device, index, now, sequence, definition.kind, definition.unit, definition.scope)
+		samples = append(samples, sample)
+	}
+	return samples
+}
+
+func (c *Collector) sampleForMetric(device model.Device, index int, now time.Time, sequence uint64, kind model.MetricKind, unit model.Unit, scope model.PowerScope) model.Sample {
+	status := c.statuses[kind]
+	if status == "" {
+		status = model.MetricValid
+	}
+	var value *float64
+	if status == model.MetricValid || status == model.MetricStale {
+		generated := deterministicValue(kind, index, c.tick)
+		value = &generated
+	}
+	detail := ""
+	if status != model.MetricValid {
+		detail = "scripted " + string(status)
+	}
+	return model.Sample{
+		SchemaVersion: model.SchemaVersion,
+		Source:        c.source,
+		DeviceID:      device.ID,
+		Channel:       channelFor(device, kind, unit, scope),
+		ObservedAt:    now,
+		ReceivedAt:    now,
+		Sequence:      sequence,
+		Epoch:         c.epochs[index],
+		Metric: model.Metric{
+			Value:      value,
+			Unit:       unit,
+			PowerScope: scope,
+			Status:     status,
+			Nature:     model.NatureSimulated,
+			Detail:     detail,
+		},
+	}
 }
 
 // Close prevents further discovery or polling.
@@ -168,29 +177,40 @@ func (c *Collector) prepareLocked() {
 		return
 	}
 	for c.scriptIndex < len(c.config.Script) && c.config.Script[c.scriptIndex].At <= c.tick {
-		event := c.config.Script[c.scriptIndex]
-		switch event.Action {
-		case "metric_status":
-			c.statuses[model.MetricKind(event.Metric)] = model.MetricStatus(event.Status)
-		case "remove_last_gpu":
-			for i := len(c.present) - 1; i >= 0; i-- {
-				if c.present[i] {
-					c.present[i] = false
-					break
-				}
-			}
-		case "restore_gpus":
-			for i := range c.present {
-				if !c.present[i] {
-					c.epochs[i]++
-					c.present[i] = true
-				}
-			}
-		}
+		c.applyScriptEvent(c.config.Script[c.scriptIndex])
 		c.scriptIndex++
 	}
 	c.preparedTick = c.tick
 	c.hasPrepared = true
+}
+
+func (c *Collector) applyScriptEvent(event config.ScriptEvent) {
+	switch event.Action {
+	case "metric_status":
+		c.statuses[model.MetricKind(event.Metric)] = model.MetricStatus(event.Status)
+	case "remove_last_gpu":
+		c.removeLastGPULocked()
+	case "restore_gpus":
+		c.restoreGPUsLocked()
+	}
+}
+
+func (c *Collector) removeLastGPULocked() {
+	for i := len(c.present) - 1; i >= 0; i-- {
+		if c.present[i] {
+			c.present[i] = false
+			break
+		}
+	}
+}
+
+func (c *Collector) restoreGPUsLocked() {
+	for i := range c.present {
+		if !c.present[i] {
+			c.epochs[i]++
+			c.present[i] = true
+		}
+	}
 }
 
 func (c *Collector) deviceLocked(index int) model.Device {

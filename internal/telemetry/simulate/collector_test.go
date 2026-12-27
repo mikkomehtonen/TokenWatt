@@ -36,6 +36,27 @@ func TestSyntheticTelemetryIsDeterministicAndLabeled(t *testing.T) {
 	if len(samples) != 12 || len(otherSamples) != 12 {
 		t.Fatalf("sample counts = %d and %d, want 12", len(samples), len(otherSamples))
 	}
+	assertInitialSamples(t, samples, otherSamples, start)
+	if samples[0].Channel.ID != "synthetic:gpu:0:power" || samples[0].Metric.PowerScope != model.PowerScopeGPUBoard {
+		t.Fatalf("unexpected stable channel identity or scope: %+v", samples[0].Channel)
+	}
+	manual.Advance(time.Second)
+	assertNextSampleChanges(t, first, samples)
+}
+
+func assertNextSampleChanges(t *testing.T, collector *Collector, previous []model.Sample) {
+	t.Helper()
+	next, err := collector.Poll(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next[0].Sequence != 2 || next[0].Metric.Value == nil || *next[0].Metric.Value == *previous[0].Metric.Value {
+		t.Fatalf("telemetry did not change deterministically: before=%+v after=%+v", previous[0], next[0])
+	}
+}
+
+func assertInitialSamples(t *testing.T, samples, otherSamples []model.Sample, start time.Time) {
+	t.Helper()
 	for i := range samples {
 		if err := samples[i].Validate(); err != nil {
 			t.Fatalf("sample %d invalid: %v", i, err)
@@ -49,17 +70,6 @@ func TestSyntheticTelemetryIsDeterministicAndLabeled(t *testing.T) {
 		if samples[i].Metric.Value == nil || *samples[i].Metric.Value != *otherSamples[i].Metric.Value {
 			t.Fatalf("deterministic values differ at index %d", i)
 		}
-	}
-	if samples[0].Channel.ID != "synthetic:gpu:0:power" || samples[0].Metric.PowerScope != model.PowerScopeGPUBoard {
-		t.Fatalf("unexpected stable channel identity or scope: %+v", samples[0].Channel)
-	}
-	manual.Advance(time.Second)
-	next, err := first.Poll(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next[0].Sequence != 2 || next[0].Metric.Value == nil || *next[0].Metric.Value == *samples[0].Metric.Value {
-		t.Fatalf("telemetry did not change deterministically: before=%+v after=%+v", samples[0], next[0])
 	}
 }
 

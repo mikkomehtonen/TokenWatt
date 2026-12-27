@@ -38,11 +38,17 @@ func TestApplicationShutdownAndContextCancellation(t *testing.T) {
 		Synthetic bool `json:"synthetic"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
-		response.Body.Close()
+		closeErr := response.Body.Close()
 		cancel()
+		if closeErr != nil {
+			t.Errorf("close health response body: %v", closeErr)
+		}
 		t.Fatal(err)
 	}
-	response.Body.Close()
+	if err := response.Body.Close(); err != nil {
+		cancel()
+		t.Fatalf("close health response body: %v", err)
+	}
 	if !health.Synthetic {
 		t.Fatal("application health did not label synthetic telemetry")
 	}
@@ -53,7 +59,14 @@ func TestApplicationShutdownAndContextCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel()
-	events.Body.Close()
+	if err := events.Body.Close(); err != nil {
+		t.Errorf("close events response body: %v", err)
+	}
+	assertApplicationShutdown(t, serveResult)
+}
+
+func assertApplicationShutdown(t *testing.T, serveResult <-chan error) {
+	t.Helper()
 	select {
 	case err := <-serveResult:
 		if err != nil {

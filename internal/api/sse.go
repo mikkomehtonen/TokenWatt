@@ -42,24 +42,32 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	streamEvents(w, flusher, r.Context().Done(), heartbeat.C(), queue)
+}
+
+func streamEvents(w http.ResponseWriter, flusher http.Flusher, done <-chan struct{}, heartbeat <-chan time.Time, queue <-chan telemetry.Snapshot) {
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-done:
 			return
-		case <-heartbeat.C():
-			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+		case <-heartbeat:
+			if !writeHeartbeat(w, flusher) {
 				return
 			}
-			flusher.Flush()
 		case snapshot, open := <-queue:
-			if !open {
-				return
-			}
-			if !writeEvent(w, flusher, "frame", snapshot) {
+			if !open || !writeEvent(w, flusher, "frame", snapshot) {
 				return
 			}
 		}
 	}
+}
+
+func writeHeartbeat(w http.ResponseWriter, flusher http.Flusher) bool {
+	if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+		return false
+	}
+	flusher.Flush()
+	return true
 }
 
 func writeEvent(w http.ResponseWriter, flusher http.Flusher, eventType string, snapshot telemetry.Snapshot) bool {
