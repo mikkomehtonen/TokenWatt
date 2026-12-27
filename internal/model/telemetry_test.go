@@ -32,6 +32,10 @@ func TestSampleNormalizeAndValidate(t *testing.T) {
 	if normalized.ObservedAt.Hour() != 10 {
 		t.Fatalf("UTC conversion changed the wrong instant: %v", normalized.ObservedAt)
 	}
+	normalized.Epoch = 0
+	if err := normalized.Validate(); err == nil {
+		t.Fatal("sample with zero epoch was accepted")
+	}
 }
 
 func TestChannelUnitsAndPowerScopes(t *testing.T) {
@@ -82,6 +86,28 @@ func TestMetricAvailabilityAndNumericValidation(t *testing.T) {
 		if err := valid.Validate(channel); err == nil {
 			t.Errorf("invalid numeric value %v was accepted", value)
 		}
+	}
+}
+
+func TestMetricValuePlausibility(t *testing.T) {
+	temperatureChannel := Channel{ID: "d:t", DeviceID: "d", SourceID: "s", Metric: MetricTemperature, Unit: UnitCelsius}
+	for _, test := range []struct {
+		name    string
+		channel Channel
+		value   float64
+		wantErr bool
+	}{
+		{name: "utilization below zero", channel: Channel{ID: "d:u", DeviceID: "d", SourceID: "s", Metric: MetricUtilization, Unit: UnitPercent}, value: -1, wantErr: true},
+		{name: "utilization above one hundred", channel: Channel{ID: "d:u", DeviceID: "d", SourceID: "s", Metric: MetricUtilization, Unit: UnitPercent}, value: 101, wantErr: true},
+		{name: "temperature below absolute zero", channel: temperatureChannel, value: -273.16, wantErr: true},
+		{name: "temperature at absolute zero", channel: temperatureChannel, value: -273.15},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			metric := Metric{Value: &test.value, Unit: test.channel.Unit, Status: MetricValid, Nature: NatureMeasured}
+			if err := metric.Validate(test.channel); (err != nil) != test.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, test.wantErr)
+			}
+		})
 	}
 }
 

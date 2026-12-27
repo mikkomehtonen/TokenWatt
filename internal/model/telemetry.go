@@ -267,6 +267,10 @@ func validateMetricValue(value float64, kind MetricKind) error {
 		if value < 0 || value > 100 {
 			return errors.New("utilization must be between 0 and 100 percent")
 		}
+	case MetricTemperature:
+		if value < -273.15 {
+			return errors.New("temperature cannot be below absolute zero")
+		}
 	}
 	return nil
 }
@@ -308,6 +312,9 @@ func (s Sample) Validate() error {
 	}
 	if s.Sequence == 0 {
 		return errors.New("sample sequence must be greater than zero")
+	}
+	if s.Epoch == 0 {
+		return errors.New("sample epoch must be greater than zero")
 	}
 	if err := s.Channel.Validate(s.DeviceID, s.Source.ID); err != nil {
 		return err

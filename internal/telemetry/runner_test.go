@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -59,6 +60,86 @@ func TestRunnerCollectsAndDegradesOnCollectorFailure(t *testing.T) {
 	}
 	if snapshot.Samples[0].Metric.Status != model.MetricStale {
 		t.Fatalf("last value was not marked stale: %+v", snapshot.Samples[0].Metric)
+	}
+	if err := runner.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunnerDiscoveryFailureDegradesAndRecoversSource(t *testing.T) {
+	manual := clock.NewManual(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC))
+	store := NewStore(20, time.Hour)
+	broker := NewBroker(store.Snapshot(), 2)
+	runner := NewRunner(manual, store, broker, nil)
+	source := model.Source{ID: "fake", Type: model.SourceTypeSynthetic}
+	device := makeDevice(source, "device")
+	collector := &fakeCollector{source: source, interval: time.Second, devices: []model.Device{device}}
+	collector.samples = []model.Sample{makeSample(source.ID, device.ID, model.MetricPower, manual.Now(), 1)}
+	if err := runner.Collect(context.Background(), collector); err != nil {
+		t.Fatalf("initial Collect() error = %v", err)
+	}
+
+	collector.discoverErr = errors.New("discovery failed")
+	if err := runner.Collect(context.Background(), collector); err == nil {
+		t.Fatal("failed discovery returned nil")
+	}
+	snapshot := store.Snapshot()
+	if got := snapshot.Sources[0].Status; got != model.SourceDegraded {
+		t.Fatalf("source status after discovery failure = %s", got)
+	}
+	if got := snapshot.Devices[0].Presence; got != model.PresenceUnknown {
+		t.Fatalf("device presence after discovery failure = %s", got)
+	}
+	if got := snapshot.Samples[0].Metric.Status; got != model.MetricStale {
+		t.Fatalf("sample status after discovery failure = %s", got)
+	}
+
+	collector.discoverErr = nil
+	if err := runner.Collect(context.Background(), collector); err != nil {
+		t.Fatalf("recovery Collect() error = %v", err)
+	}
+	snapshot = store.Snapshot()
+	if got := snapshot.Sources[0].Status; got != model.SourceOK {
+		t.Fatalf("source status after recovery = %s", got)
+	}
+	if got := snapshot.Devices[0].Presence; got != model.PresencePresent {
+		t.Fatalf("device presence after recovery = %s", got)
+	}
+	if got := snapshot.Samples[0].Metric.Status; got != model.MetricValid {
+		t.Fatalf("sample status after recovery = %s", got)
+	}
+	if err := runner.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunnerRejectsInvalidAndForeignSamples(t *testing.T) {
+	manual := clock.NewManual(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC))
+	store := NewStore(20, time.Hour)
+	broker := NewBroker(store.Snapshot(), 2)
+	runner := NewRunner(manual, store, broker, nil)
+	source := model.Source{ID: "fake", Type: model.SourceTypeSynthetic}
+	device := makeDevice(source, "device")
+	valid := makeSample(source.ID, device.ID, model.MetricPower, manual.Now(), 1)
+	invalid := makeSample(source.ID, device.ID, model.MetricPower, manual.Now(), 2)
+	nan := math.NaN()
+	invalid.Metric.Value = &nan
+	foreign := makeSample("other", device.ID, model.MetricPower, manual.Now(), 3)
+	collector := &fakeCollector{
+		source:   source,
+		interval: time.Second,
+		devices:  []model.Device{device},
+		samples:  []model.Sample{valid, invalid, foreign},
+	}
+	if err := runner.Collect(context.Background(), collector); err == nil {
+		t.Fatal("collection with invalid samples returned nil")
+	}
+	snapshot := store.Snapshot()
+	if got := snapshot.Sources[0].Status; got != model.SourceDegraded {
+		t.Fatalf("source status = %s", got)
+	}
+	if len(snapshot.Samples) != 1 || snapshot.Samples[0].Sequence != valid.Sequence {
+		t.Fatalf("published samples = %+v, want only the valid sample", snapshot.Samples)
 	}
 	if err := runner.Close(); err != nil {
 		t.Fatal(err)

@@ -246,7 +246,7 @@ SQLite is a later milestone. The logical future schema includes stable devices/c
 
 Retention periods are configurable. Recorded raw data must be preserved so users can calculate new metrics, investigate anomalies, and reanalyse historical benchmarks after software updates. Avoid unnecessary duplication of raw samples associated with recorded measurements. Never automatically purge data required by an active measurement. Live reset/view operations do not delete recorded measurements.
 
-Milestone 1 implements only the bounded in-memory live history; it does not implement SQLite or durable retention.
+Milestone 1 implements only the bounded in-memory live history; it does not implement SQLite or durable retention. In Milestone 1, `history_truncated` reports finite-capacity eviction only; ordinary age-based retention expiry does not set the flag.
 
 ## 9. HTTP, SSE, and security
 
@@ -258,6 +258,8 @@ All endpoints are under `/api/v1` and use schema-versioned JSON:
 | `GET /hardware` | Dynamically discovered devices, stable identities, channels, and presence. |
 | `GET /live` | Latest normalized samples, source quality, timestamps, and history metadata. |
 | `GET /events` | SSE initial snapshot followed by live frames. |
+
+`GET /health` returns HTTP 200 whenever the API is reachable, even when source status is `pending` or `degraded`; clients inspect the response `status` and per-source statuses for health.
 
 The SSE stream has bounded per-client queues. A slow client causes intermediate frames to be coalesced/dropped and the newest frame to carry a resync indicator; collection and other clients never wait on it. Clients fetch `/live` and required history after a resync indicator. Heartbeats, write error handling, request cancellation, and application shutdown remove disconnected clients cleanly.
 
@@ -281,11 +283,11 @@ The default test suite uses fake/manual clocks and synthetic data and requires n
 - stable device/channel identities, UTC timestamps, units, power scopes, and metric quality;
 - missing, invalid, unsupported, and stale values, including JSON null rather than zero;
 - deterministic synthetic values, scripts, dynamic counts, disappearance/reappearance, and epochs;
-- collector failures, stale/missing degradation, bounded history, retention, and concurrent access;
+- collector failures, discovery failures, stale/missing degradation, bounded history, retention, and concurrent access;
 - bounded fan-out and slow-consumer coalescing;
-- application cancellation/shutdown, REST responses, and SSE initial/frame/disconnect behavior.
+- application cancellation/shutdown, REST responses, and SSE initial/frame/heartbeat/disconnect behavior.
 
-Validation commands are `gofmt`, `go test ./...`, `go test -race ./...`, `go vet ./...`, and `go build ./cmd/tokenwatt`, followed by a real synthetic application smoke test.
+Validation commands are `gofmt`, `go test ./...`, `go test -race ./...`, `go vet ./...`, and `go build ./cmd/tokenwatt`, followed by `make smoke`, which runs the real synthetic application smoke test (discovery, changing live data, SSE snapshot/frame delivery, and graceful shutdown).
 
 ### 11.2 Later deterministic measurement cases
 

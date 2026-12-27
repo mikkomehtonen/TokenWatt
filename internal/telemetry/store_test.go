@@ -55,6 +55,9 @@ func TestStoreRetentionAndDeviceDisappearance(t *testing.T) {
 	if got := len(store.History()); got != 1 {
 		t.Fatalf("history after retention = %d, want 1", got)
 	}
+	if store.Snapshot().HistoryTruncated {
+		t.Fatal("age-based retention expiry must not set capacity truncation metadata")
+	}
 }
 
 func TestStoreConcurrentAccess(t *testing.T) {

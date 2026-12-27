@@ -58,6 +58,8 @@ curl -s http://127.0.0.1:8080/api/v1/live
 curl -N http://127.0.0.1:8080/api/v1/events
 ```
 
+`make smoke` performs these checks automatically with a temporary accelerated configuration; port 8080 must be free.
+
 All successful responses have `schema_version: 1` and a `synthetic` label when synthetic sources are present. Live samples include observed/received timestamps, sequence/epoch, units, power scopes, status, and measurement nature. Missing, invalid, and unsupported values have `"value": null`, not zero. SSE starts with a `snapshot` event and then sends `frame` events. A slow consumer can receive a `resync_required` frame; fetch `/api/v1/live` to resynchronize.
 
 Stop the process with Ctrl-C or SIGTERM for graceful shutdown.
@@ -68,7 +70,8 @@ Stop the process with Ctrl-C or SIGTERM for graceful shutdown.
 make setup       # Install pinned tools and enable the pre-commit hook.
 make fmt         # Format Go code and organize imports.
 make check-fast  # Formatting, lint, vet, and race-enabled tests.
-make check       # The full local and CI gate, including vulnerability checks.
+make check       # The full local and CI gate, including vulnerability checks and the synthetic smoke test.
+make smoke       # Build and exercise the real synthetic application, REST, SSE, and graceful shutdown.
 make coverage    # Write coverage/coverage.out and print per-function coverage.
 ```
 

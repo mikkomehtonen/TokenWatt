@@ -8,7 +8,7 @@ TOOLS_DIR := $(CURDIR)/.bin
 GOLANGCI_LINT := $(TOOLS_DIR)/golangci-lint/$(GOLANGCI_LINT_VERSION)/golangci-lint
 GOVULNCHECK := $(TOOLS_DIR)/govulncheck/$(GOVULNCHECK_VERSION)/govulncheck
 
-.PHONY: help setup hooks tools fmt fmt-check lint vet test coverage tidy tidy-check verify vuln build run check check-fast
+.PHONY: help setup hooks tools fmt fmt-check lint vet test coverage tidy tidy-check verify vuln build run smoke check check-fast
 
 help: ## List available development commands.
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -70,6 +70,9 @@ build: ## Build the application as bin/tokenwatt.
 run: ## Run the application.
 	$(GO) run ./cmd/tokenwatt
 
+smoke: build ## Run the real synthetic application smoke test.
+	sh scripts/smoke.sh bin/tokenwatt configs/synthetic.json
+
 check-fast: fmt-check lint vet test ## Run fast local checks (used by pre-commit and while developing).
 
-check: fmt-check lint vet test tidy-check verify build vuln ## Run all CI checks.
+check: fmt-check lint vet test tidy-check verify vuln smoke ## Run all CI checks, including the synthetic smoke test.

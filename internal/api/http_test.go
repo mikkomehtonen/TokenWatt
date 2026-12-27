@@ -84,7 +84,24 @@ func TestAPIErrorsAreSafeAndMethodsAreChecked(t *testing.T) {
 	}
 }
 
-func TestSSEInitialSnapshotFramesAndDisconnect(t *testing.T) {
+func TestHealthReturns200WhileReportingSourceDegradation(t *testing.T) {
+	manual := clock.NewManual(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC))
+	store := telemetry.NewStore(128, time.Hour)
+	broker := telemetry.NewBroker(store.Snapshot(), 8)
+	source := model.Source{ID: "synthetic", Type: model.SourceTypeSynthetic}
+	store.Publish(telemetry.CollectResult{Source: source, PollFailed: true, ReceivedAt: manual.Now()})
+	handler := New(store, broker, manual)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /health status = %d, body=%s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), `"status":"degraded"`) || !strings.Contains(recorder.Body.String(), `"status":"unavailable"`) {
+		t.Fatalf("GET /health body = %s", recorder.Body.String())
+	}
+}
+
+func TestSSEInitialSnapshotFramesHeartbeatAndDisconnect(t *testing.T) {
 	handler, manual, runner, collector := newTestHandler(t, nil)
 	server := httptest.NewServer(handler)
 	defer server.Close()
@@ -119,7 +136,19 @@ func TestSSEInitialSnapshotFramesAndDisconnect(t *testing.T) {
 	if event != "frame" || !strings.Contains(data, `"sequence":2`) {
 		t.Fatalf("subsequent SSE event = %s %s", event, data)
 	}
+	assertSSEHeartbeat(t, manual, reader)
 	cancel()
+}
+
+func assertSSEHeartbeat(t *testing.T, manual *clock.Manual, reader *bufio.Reader) {
+	t.Helper()
+	manual.Advance(heartbeatInterval)
+	if line := readLineAsync(t, reader); line != ": heartbeat" {
+		t.Fatalf("SSE heartbeat line = %q", line)
+	}
+	if line := readLineAsync(t, reader); line != "" {
+		t.Fatalf("SSE heartbeat terminator = %q, want empty line", line)
+	}
 }
 
 func newTestHandler(t *testing.T, script []config.ScriptEvent) (*Handler, *clock.Manual, *telemetry.Runner, *simulate.Collector) {
@@ -137,6 +166,29 @@ func newTestHandler(t *testing.T, script []config.ScriptEvent) (*Handler, *clock
 		t.Fatal(err)
 	}
 	return New(store, broker, manual), manual, runner, collector
+}
+
+func readLineAsync(t *testing.T, reader *bufio.Reader) string {
+	t.Helper()
+	type result struct {
+		line string
+		err  error
+	}
+	resultChannel := make(chan result, 1)
+	go func() {
+		line, err := reader.ReadString('\n')
+		resultChannel <- result{line: strings.TrimSuffix(line, "\n"), err: err}
+	}()
+	select {
+	case result := <-resultChannel:
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		return result.line
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out reading SSE line")
+		return ""
+	}
 }
 
 func readEventAsync(t *testing.T, reader *bufio.Reader) (string, string) {

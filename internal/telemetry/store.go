@@ -313,6 +313,8 @@ func (s *Store) pushHistory(sample model.Sample) {
 }
 
 func (s *Store) pruneHistoryLocked() {
+	// Age-based retention expiry is not capacity truncation. HistoryTruncated
+	// remains set only when the finite ring overwrites retained samples.
 	if s.historyNow.IsZero() || s.count == 0 {
 		return
 	}

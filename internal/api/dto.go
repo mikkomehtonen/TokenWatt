@@ -155,6 +155,7 @@ func makeDevice(device model.Device) deviceDTO {
 }
 
 func makeMetric(metric model.Metric) metricDTO {
+	status := metric.Status
 	var value *float64
 	if metric.Value != nil {
 		candidate := *metric.Value
@@ -163,14 +164,22 @@ func makeMetric(metric model.Metric) metricDTO {
 		} else {
 			// This is a defense-in-depth boundary: non-finite values must never
 			// reach JSON as zero or as an invalid JSON number.
-			metric.Status = model.MetricInvalid
+			status = model.MetricInvalid
+		}
+	}
+	switch status {
+	case model.MetricMissing, model.MetricUnsupported, model.MetricInvalid:
+		value = nil
+	case model.MetricValid:
+		if value == nil {
+			status = model.MetricInvalid
 		}
 	}
 	return metricDTO{
 		Value:      value,
 		Unit:       string(metric.Unit),
 		PowerScope: string(metric.PowerScope),
-		Status:     string(metric.Status),
+		Status:     string(status),
 		Nature:     string(metric.Nature),
 		Detail:     metric.Detail,
 	}
